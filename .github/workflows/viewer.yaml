@@ -55,16 +55,21 @@ jobs:
       - name: Prepare GitHub Pages site with Camo-safe (<4.5 MB) 2D preview PNG
         run: |
           python3 -c "import PIL" 2>/dev/null || python3 -m pip install --quiet --break-system-packages pillow
-          cp artifacts/tt_submission/*.gds gh-pages/tinytapeout.gds
-          cp artifacts/tt_submission/*.oas gh-pages/tinytapeout.oas
-          cp artifacts/gds_render/gds_render.png gh-pages/gds_render_full.png
+          GDS_FILE=$(find artifacts/tt_submission -type f -name '*.gds' | head -n 1)
+          OAS_FILE=$(find artifacts/tt_submission -type f -name '*.oas' | head -n 1)
+          PNG_FILE=$(find artifacts/gds_render -type f -name '*.png' | head -n 1)
+          INFO_FILE=$(find artifacts/tt_submission -type f -name 'info.json' | head -n 1 || true)
+          echo "Found GDS=$GDS_FILE OAS=$OAS_FILE PNG=$PNG_FILE"
+          cp "$GDS_FILE" gh-pages/tinytapeout.gds
+          cp "$OAS_FILE" gh-pages/tinytapeout.oas
+          cp "$PNG_FILE" gh-pages/gds_render_full.png
 
-          python3 - <<'PY'
+          PNG_FILE="$PNG_FILE" python3 - <<'PY'
           import os
           from PIL import Image
 
           Image.MAX_IMAGE_PIXELS = None
-          src = "artifacts/gds_render/gds_render.png"
+          src = os.environ["PNG_FILE"]
           dst = "gh-pages/gds_render.png"
           limit = 4_500_000  # Keep safely under GitHub Camo's 5 MB proxy limit
 
@@ -90,8 +95,8 @@ jobs:
           PY
 
           PDK="ihp-sg13cmos5l"
-          if [ -f artifacts/tt_submission/info.json ]; then
-            PDK=$(python3 -c 'import json; d=json.load(open("artifacts/tt_submission/info.json")); print(d.get("pdk", "ihp-sg13cmos5l"))' 2>/dev/null || echo "ihp-sg13cmos5l")
+          if [ -n "$INFO_FILE" ] && [ -f "$INFO_FILE" ]; then
+            PDK=$(python3 -c 'import json, sys; d=json.load(open(sys.argv[1])); print(d.get("pdk", "ihp-sg13cmos5l"))' "$INFO_FILE" 2>/dev/null || echo "ihp-sg13cmos5l")
           fi
           echo "PDK=$PDK" >> "$GITHUB_ENV"
 
