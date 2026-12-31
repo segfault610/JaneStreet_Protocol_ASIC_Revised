@@ -48,13 +48,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p artifacts/tt_submission artifacts/gds_render gh-pages
-          gh run download "${{ steps.resolve.outputs.run_id }}" -n tt_submission -D artifacts/tt_submission
-          gh run download "${{ steps.resolve.outputs.run_id }}" -n gds_render    -D artifacts/gds_render
+          gh run download "${{ steps.resolve.outputs.run_id }}" -R "${{ github.repository }}" -n tt_submission -D artifacts/tt_submission
+          gh run download "${{ steps.resolve.outputs.run_id }}" -R "${{ github.repository }}" -n gds_render    -D artifacts/gds_render
           ls -lh artifacts/tt_submission artifacts/gds_render
 
       - name: Prepare GitHub Pages site with Camo-safe (<4.5 MB) 2D preview PNG
         run: |
-          python3 -m pip install --quiet pillow
+          python3 -c "import PIL" 2>/dev/null || python3 -m pip install --quiet --break-system-packages pillow
           cp artifacts/tt_submission/*.gds gh-pages/tinytapeout.gds
           cp artifacts/tt_submission/*.oas gh-pages/tinytapeout.oas
           cp artifacts/gds_render/gds_render.png gh-pages/gds_render_full.png
