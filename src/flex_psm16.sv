@@ -67,6 +67,13 @@ module flex_psm16 (
   logic        flag_z, flag_c, flag_e, flag_m;
   logic        halted;
 
+  // Registered instruction register + pre-fetch state:
+  // IMEM is pre-fetched during S_EXEC for exec_next_pc, so imem_rdata ONLY feeds ir_reg[15:0].D!
+  // Eliminates the 7.5 ns SRAM A_CLK->A_DOUT delay from the execute/IO/ALU critical path.
+  logic [15:0] ir_reg;
+  logic        imem_prefetched;
+  logic        ir_loaded;
+
   // Latched LD destination and WAIT parameters
   logic [2:0]  ld_dst;
   logic        wait_is_t;
@@ -77,7 +84,7 @@ module flex_psm16 (
   assign flags_out  = {flag_m, flag_e, flag_c, flag_z};
   assign halted_out = halted;
 
-  // Instruction decode (active in S_EXEC)
+  // Instruction decode (active in S_EXEC, driven purely from registered ir_reg!)
   logic [15:0] ins;
   logic [2:0]  top3;
   logic [4:0]  op5;
@@ -89,7 +96,7 @@ module flex_psm16 (
   logic [3:0]  sys_op;
   logic [7:0]  op_a, op_b;
 
-  assign ins    = imem_rdata;
+  assign ins    = ir_reg;
   assign top3   = ins[15:13];
   assign op5    = ins[15:11];
   assign rx_idx = ins[10:8];
@@ -246,13 +253,31 @@ module flex_psm16 (
     end
   end
 
+  // ---- Next-PC Pre-Computation (for S_EXEC IMEM pre-fetch) ----
+  logic [9:0] next_pc;
+  logic [9:0] exec_next_pc;
+  assign next_pc = pc + 10'd1;
+
+  always_comb begin
+    exec_next_pc = next_pc;
+    if ((is_jump || is_call) && cond_met) begin
+      exec_next_pc = addr10;
+    end else if (is_ret_sys && (sys_op == flex_pkg::SYS_RET) && cond_met) begin
+      exec_next_pc = stack[sp - 3'd1];
+    end
+  end
+
   // ---- Combinational Memory & I/O Control ----
   logic active;
   assign active = run && !halted;
 
-  // IMEM fetch happens on S_FETCH, S_LD_WB (overlapped!), and S_WAIT wake cycle!
-  assign imem_en   = active && (state == S_FETCH || state == S_LD_WB || (state == S_WAIT && wait_wake));
-  assign imem_addr = pc;
+  // Pre-fetch IMEM during S_EXEC (for exec_next_pc); refill on initial boot or after run=0 pause
+  logic need_refill;
+  assign need_refill = ((state == S_FETCH) && !imem_prefetched) ||
+                       ((state == S_LD_WB) && !imem_prefetched) ||
+                       ((state == S_WAIT)  && !imem_prefetched && !ir_loaded);
+  assign imem_en   = active && ((state == S_EXEC) || need_refill);
+  assign imem_addr = (state == S_EXEC) ? exec_next_pc : pc;
 
   // 256-port I/O bus
   assign io_re    = active && (state == S_EXEC) && ((is_io_imm && !op5[0]) || (is_io_ind && !ins[0]));
@@ -272,77 +297,107 @@ module flex_psm16 (
   always_comb begin
     tm_clr_pulse = 4'b0000;
     if (active && cur_wait_is_t && wait_aclr && wait_tm_hit) begin
-      if ((state == S_EXEC && is_wait_op) || (state == S_WAIT && wait_wake)) begin
+      if ((state == S_EXEC && is_wait_op) || (state == S_WAIT && wait_wake && (ir_loaded || imem_prefetched))) begin
         tm_clr_pulse[wait_tm_idx] = 1'b1;
       end
     end
   end
 
   // ---- Sequential Core State ----
-  logic [9:0] next_pc;
-  assign next_pc = pc + 10'd1;
-
   integer i;
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      state     <= S_FETCH;
-      pc        <= 10'd0;
-      sp        <= 3'd0;
-      flag_z    <= 1'b0;
-      flag_c    <= 1'b0;
-      flag_e    <= 1'b0;
-      flag_m    <= 1'b0;
-      halted    <= 1'b0;
-      irq_pulse <= 1'b0;
-      ld_dst    <= 3'd0;
-      wait_is_t <= 1'b0;
-      wait_ccc  <= 3'd0;
-      wait_mask <= 8'd0;
+      state           <= S_FETCH;
+      pc              <= 10'd0;
+      sp              <= 3'd0;
+      flag_z          <= 1'b0;
+      flag_c          <= 1'b0;
+      flag_e          <= 1'b0;
+      flag_m          <= 1'b0;
+      halted          <= 1'b0;
+      irq_pulse       <= 1'b0;
+      ir_reg          <= 16'd0;
+      imem_prefetched <= 1'b0;
+      ir_loaded       <= 1'b0;
+      ld_dst          <= 3'd0;
+      wait_is_t       <= 1'b0;
+      wait_ccc        <= 3'd0;
+      wait_mask       <= 8'd0;
       for (i = 0; i < 8; i = i + 1) begin
         regs[i]  <= 8'd0;
         stack[i] <= 10'd0;
       end
     end else if (soft_rst) begin
-      state     <= S_FETCH;
-      pc        <= 10'd0;
-      sp        <= 3'd0;
-      flag_z    <= 1'b0;
-      flag_c    <= 1'b0;
-      flag_e    <= 1'b0;
-      flag_m    <= 1'b0;
-      halted    <= 1'b0;
-      irq_pulse <= 1'b0;
-      ld_dst    <= 3'd0;
-      wait_is_t <= 1'b0;
-      wait_ccc  <= 3'd0;
-      wait_mask <= 8'd0;
+      state           <= S_FETCH;
+      pc              <= 10'd0;
+      sp              <= 3'd0;
+      flag_z          <= 1'b0;
+      flag_c          <= 1'b0;
+      flag_e          <= 1'b0;
+      flag_m          <= 1'b0;
+      halted          <= 1'b0;
+      irq_pulse       <= 1'b0;
+      ir_reg          <= 16'd0;
+      imem_prefetched <= 1'b0;
+      ir_loaded       <= 1'b0;
+      ld_dst          <= 3'd0;
+      wait_is_t       <= 1'b0;
+      wait_ccc        <= 3'd0;
+      wait_mask       <= 8'd0;
       for (i = 0; i < 8; i = i + 1) begin
         regs[i]  <= 8'd0;
         stack[i] <= 10'd0;
       end
     end else begin
       irq_pulse <= 1'b0;
-      if (active) begin
+      if (!active) begin
+        // Host SPI may access IMEM while !run; invalidate unlatched SRAM output
+        imem_prefetched <= 1'b0;
+      end else begin
         case (state)
           S_FETCH: begin
-            state <= S_EXEC;
+            if (imem_prefetched) begin
+              ir_reg          <= imem_rdata;
+              imem_prefetched <= 1'b0;
+              ir_loaded       <= 1'b1;
+              state           <= S_EXEC;
+            end else begin
+              imem_prefetched <= 1'b1;
+            end
           end
 
           S_LD_WB: begin
             regs[ld_dst] <= q_rdata;
-            state        <= S_EXEC; // IMEM[pc] was fetched on this very cycle!
+            if (imem_prefetched) begin
+              ir_reg          <= imem_rdata;
+              imem_prefetched <= 1'b0;
+              ir_loaded       <= 1'b1;
+              state           <= S_EXEC; // IMEM[pc] was pre-fetched in parallel with DMEM LD!
+            end else begin
+              imem_prefetched <= 1'b1;
+              state           <= S_FETCH;
+            end
           end
 
           S_WAIT: begin
-            if (wait_wake) begin
+            if (imem_prefetched) begin
+              ir_reg          <= imem_rdata;
+              imem_prefetched <= 1'b0;
+              ir_loaded       <= 1'b1;
+            end else if (!ir_loaded) begin
+              imem_prefetched <= 1'b1;
+            end
+            if (wait_wake && (ir_loaded || imem_prefetched)) begin
               if (wait_is_t) begin
                 flag_e <= wait_early_e;
               end
-              state <= S_EXEC; // IMEM[pc] was fetched on this very cycle!
+              state <= S_EXEC; // Zero-jitter wake: ir_reg already holds IMEM[pc]!
             end
           end
 
           S_EXEC: begin
+            imem_prefetched <= 1'b1; // Pre-fetched exec_next_pc on this very edge!
+            ir_loaded       <= 1'b0;
             if (is_alu_imm || is_alu_reg) begin
               pc    <= next_pc;
               state <= S_FETCH;
@@ -454,17 +509,17 @@ module flex_psm16 (
         assert(pc == $past(pc));
         assert(sp == $past(sp));
       end
-      // Strictly 2-cycle T-state: S_FETCH / S_LD_WB ALWAYS advance to S_EXEC in 1 cycle!
+      // Strictly 2-cycle T-state once booted: prefetched S_FETCH / S_LD_WB ALWAYS advance to S_EXEC in 1 cycle!
       if ($past(run) && !$past(halted)) begin
-        if ($past(state) == S_FETCH || $past(state) == S_LD_WB) begin
+        if (($past(state) == S_FETCH || $past(state) == S_LD_WB) && $past(imem_prefetched)) begin
           assert(state == S_EXEC);
         end
       end
       // Sticky MISSED deadline flag never drops unless CLR_M executed
       if ($past(flag_m) && !flag_m) begin
         assert($past(state) == S_EXEC);
-        assert($past(imem_rdata[15:13]) == 3'b111);
-        assert($past(imem_rdata[3:0]) == flex_pkg::SYS_CLR_M);
+        assert($past(ir_reg[15:13]) == 3'b111);
+        assert($past(ir_reg[3:0]) == flex_pkg::SYS_CLR_M);
       end
     end
   end

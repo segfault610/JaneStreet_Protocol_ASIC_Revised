@@ -78,14 +78,14 @@ int main(void) {
     uint8_t  sc0   = (uint8_t)(s0_3 & 0xFFu);
     uint8_t  sc1   = (uint8_t)((s0_3 >> 8) & 0xFFu);
 
-    printf("Halted=%d PC=%u Flags=0x%X(M=%d) IRQ=%d Cycles=%u (12 instr * 2 = 24 exact!)\n",
+    printf("Halted=%d PC=%u Flags=0x%X(M=%d) IRQ=%d Cycles=%u (1 boot + 12 instr * 2 = 25 exact!)\n",
            halt, pc, flags, (flags >> 3) & 1, irq, cyc);
     printf("Scratch0=0x%02X (exp 0xE2)  Scratch1=0x%02X (exp 0x5A)\n", sc0, sc1);
 
-    if (!halt || sc0 != 0xE2 || sc1 != 0x5A || ((flags & 0x8u) == 0) || !irq || cyc != 24u) {
+    if (!halt || sc0 != 0xE2 || sc1 != 0x5A || ((flags & 0x8u) == 0) || !irq || cyc != 25u) {
         fprintf(stderr, "FAIL: PSM-16 core mismatch!\n");
         return 1;
     }
-    printf("PASS: PSM-16 Control Core verified on Cyclone V hardware (exact 24 cycles / 12 instr)!\n");
+    printf("PASS: PSM-16 Control Core verified on Cyclone V hardware (exact 25 cycles = 1 boot + 12*2)!\n");
     return 0;
 }

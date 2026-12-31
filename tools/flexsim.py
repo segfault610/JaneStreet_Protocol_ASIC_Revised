@@ -52,6 +52,7 @@ class PSM16Golden:
         self.halted = False
         self.irq_pulse = False
         self.imem_rdata = 0
+        self.imem_prefetched = False
         self.ld_dst = 0
         self.wait_is_t = False
         self.wait_ccc = 0
@@ -124,13 +125,18 @@ class PSM16Golden:
         self.cycles += 1
 
         if self.state == self.S_FETCH:
+            if not self.imem_prefetched:
+                self.imem_prefetched = True
+                return
             self.imem_rdata = self.imem[self.pc & 0x3FF]
+            self.imem_prefetched = False
             self.state = self.S_EXEC
             return
 
         if self.state == self.S_LD_WB:
             self.regs[self.ld_dst] = self._dmem_rdata & 0xFF
             self.imem_rdata = self.imem[self.pc & 0x3FF]
+            self.imem_prefetched = False
             self.state = self.S_EXEC
             return
 
@@ -144,10 +150,12 @@ class PSM16Golden:
                     if clr_tm is not None and tm_clear:
                         tm_clear(clr_tm)
                 self.imem_rdata = self.imem[self.pc & 0x3FF]
+                self.imem_prefetched = False
                 self.state = self.S_EXEC
             return
 
-        # S_EXEC
+        # S_EXEC: pre-fetches next instruction on exit
+        self.imem_prefetched = True
         ins = self.imem_rdata
         top3 = (ins >> 13) & 0x7
         op5 = (ins >> 11) & 0x1F
