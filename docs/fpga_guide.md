@@ -93,10 +93,22 @@ gcc -O2 -Wall -o flexpsm_system_test        flexpsm_system_test.c
 
 ---
 
-## 5. Iterative Frontend Optimization Results Measured on Chameleon96 (60 MHz)
+## 5. Iterative Frontend Optimization & Standalone Image Results on Chameleon96 (60 MHz)
 
-| Build | Frontend Change | Slow 100°C Slack | Slow -40°C Slack | Cyclone V ALMs | M10K RAM |
+### 5.1 Full-System Iterative Optimization History (`flexpsm_system.rbf`)
+
+| Build | Frontend / RTL Optimization | Slow 100°C Slack | Slow -40°C Slack | Cyclone V ALMs | M10K RAM |
 |---|---|---:|---:|---:|---:|
 | **Baseline** | Initial clean RTL | `-0.480 ns` (FAIL) | `-0.665 ns` (FAIL) | `4,247` (10%) | `4` |
 | **Pass 1** | Shared CRC-4 + registered 1-hot MSB/mask + single Queue addr calc + 1-bit full | `+1.002 ns` (PASS) | `+0.839 ns` (PASS) | `3,981` (9%) | `4` |
-| **Pass 2** | Registered `crc_in_byte` breaking `IMEM -> io_wdata -> CRC4` path | **`+2.717 ns` (PASS)** | **`+2.746 ns` (PASS)** | **`3,938` (9%)** | `4` |
+| **Pass 2** | Registered `crc_in_byte` breaking `IMEM -> io_wdata -> CRC4` path | `+2.717 ns` (PASS) | `+2.746 ns` (PASS) | `3,938` (9%) | `4` |
+| **Final (Sign-Off RTL)** | Registered `ir_reg` + `S_EXEC` IMEM pre-fetch (decouples IHP 7.5 ns SRAM read) | **`+2.331 ns` (PASS)** | **`+2.226 ns` (PASS)** | **`3,954` (9%)** | `4` |
+
+### 5.2 All Four Standalone Images Verified Live on Chameleon96 Hardware (`60.02 MHz`)
+
+| Image (`.rbf`) | Slow 100°C Setup | Slow -40°C Setup | Cyclone V ALMs | Standalone C Test Result on Board |
+|---|---:|---:|---:|---|
+| `psm16_core.rbf` | `+5.330 ns` | `+5.325 ns` | `860` (2%) | **PASS** (`0x50534D31`, 25 cycles = 1 boot + 12×2, `Scratch0=0xE2`, `Scratch1=0x5A`, `M=1`, `IRQ=1`) |
+| `bitassist_crc.rbf` | `+2.024 ns` | `+1.794 ns` | `1,025` (2%) | **PASS** (`0x42415354`, CRC-32 `0xCBF43926`, 1,000 random frames / 64 KB 0 errors, USB CRC-16 `0x118F`, CAN CRC-15 `0x5A81`) |
+| `wirefab_shifter_timer.rbf` | `+5.680 ns` | `+5.952 ns` | `1,119` (3%) | **PASS** (`0x57464142`, LUT4 16/16, I²C clock stretch pause/resume, open-drain check) |
+| `flexpsm_system.rbf` | `+2.331 ns` | `+2.226 ns` | `3,954` (9%) | **PASS** (`0x4650534D`, 15 MHz Host SPI, UART 3M, SPI 5M, 10BASE-T 10M, USB LS 1.5M, LUT4 + Custom 16b — 0 errors) |

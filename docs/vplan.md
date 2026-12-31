@@ -75,7 +75,21 @@ FlexPSM is verified across **seven independent, mutually reinforcing layers** so
 
 ---
 
-## 3. Running Verification Locally & in CI
+## 3. Sign-Off Verification Results Summary
+
+| Layer | Status | Measured Sign-Off Result |
+|---|---|---|
+| **L1. Static Compile-Time Proof (`flexasm`/`flexcheck`)** | **PASS** | 8/8 firmware programs assemble (5.1%–9.9% IMEM) and pass all `@budget` WCET contracts |
+| **L2. Differential Golden Model (`tb_psm16_diff.sv`)** | **PASS** | 50 randomized + directed programs (15,000 cycles), **0 mismatches** |
+| **L3. Formal Verification (`sby` + Z3, `mode prove`)** | **PASS** | 3/3 unbounded k-induction proofs (`formal_pinmux`, `formal_psm16`, `formal_queues`), 0 counterexamples |
+| **L4. Unit & Mutation Testing (`tb_datapath.sv`, `mutate.py`)** | **PASS** | CRC-32 `0xCBF43926`, LUT4 16/16, I²C stretch, `MATCH_CONT`; **6/6 mutants killed (100.0%)** |
+| **L5. Full-Chip Protocol Suite (`test/test.py`)** | **PASS** | **8/8 PASS** on Generic SRAM, **8/8 PASS** on IHP Foundry SRAM (`MACROS=1`), **8/8 PASS** on Verilator (`84.6%` line/point coverage) |
+| **L6. Chameleon96 Cyclone V 60 MHz Hardware** | **PASS** | 4/4 standalone `.rbf` bitstreams (`psm16_core`, `bitassist_crc`, `wirefab_shifter_timer`, `flexpsm_system`) + 4/4 standalone on-board C tests PASS + 10 s live soak (191 KB+ random traffic, 709K+ Ethernet edges, 123K+ USB SE0 cycles, 0 errors) |
+| **L7. IHP 130nm `sg13cmos5l` Physical & Gate-Level Sign-Off** | **PASS** | **63.09 MHz Slow (`+0.809 ns`) / 101.83 MHz Typ (`+6.840 ns`) / 153.43 MHz Fast (`+9.032 ns`)**; **0 setup & 0 hold violations** across all 3 corners; **0 routing DRC**, **0 antenna**, **0 LVS**, **Tiny Tapeout KLayout Precheck PASS**, **8/8 post-layout `GATES=yes` Cocotb PASS**; 39.5% total util (`30.3%` stdcell, 23,873 cells + 2 SRAMs), `10.26 mW` |
+
+---
+
+## 4. Running Verification Locally & in CI
 
 ```bash
 # 1. Complete frontend suite (flexasm/flexcheck + unit/diff + formal + mutation + Cocotb RTL & IHP SRAMs)
@@ -85,5 +99,5 @@ make -C tb all
 make -C tb coverage
 
 # 3. Post-layout gate-level verification (run automatically by GitHub Actions gds.yaml)
-GATES=yes PDK_ROOT=$PDK_ROOT make -C test
+GATES=yes PDK=ihp-sg13cmos5l PDK_ROOT=$PDK_ROOT make -C test
 ```

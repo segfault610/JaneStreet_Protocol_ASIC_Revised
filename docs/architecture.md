@@ -52,9 +52,10 @@ flowchart TB
    - Instead of every shifter/timer fighting over a bidirectional pin crossbar, each of the 14 output-capable pads (`P0..P7`, `P13..P18`) owns a single 4-bit `OUT_SEL` register (`GPIO`, `SH0..3`, `TM0..3`, `ASSIST_P/N`, `LUT0..3`, `HIZ`) plus `OD_EN` and `OUT_INV`.
    - Mutual exclusion and open-drain electrical safety (`OD_EN=1` → `uio_out=0`, `uio_oe=oe & ~val`) are guaranteed by construction and formally proven by unbounded k-induction (`tb/formal/formal_pinmux.sby`).
 
-2. **Strictly 2-Cycle Execution Including Single-Port DMEM `LD` (`src/flex_psm16.sv`):**
-   - Because `DMEM` (`RM_IHPSG13_1P_1024x16`) has 1-cycle registered read latency, `LD rX, Q[q]+` issues the DMEM read in `S_EXEC` and overlaps capturing `q_rdata -> regs[ld_dst]` in `S_LD_WB` with fetching the next `IMEM[pc]` simultaneously!
-   - Result: **Every non-WAIT instruction — including `LD` and `ST` — executes in exactly 2 clock cycles** with zero forwarding muxes, zero hazards, and zero jitter.
+2. **Registered `ir_reg` Pre-Fetch + Strictly 2-Cycle Execution Including Single-Port DMEM `LD` (`src/flex_psm16.sv`):**
+   - `IMEM` (`RM_IHPSG13_1P_1024x16_c2_bm_bist`) has `7.5 ns` `A_CLK -> A_DOUT` latency in the Slow `1.08V 125°C` corner. During `S_EXEC`, the core pre-computes `exec_next_pc` and pre-fetches the next instruction from `IMEM` so `imem_rdata` drives **only** the 16-bit registered instruction register `ir_reg[15:0]` (cutting `+7.1 ns` off the execute/ALU/I/O critical path while adding only 1 boot fill cycle at reset).
+   - Because `DMEM` also has 1-cycle registered read latency, `LD rX, Q[q]+` issues the DMEM read in `S_EXEC` and overlaps capturing `q_rdata -> regs[ld_dst]` in `S_LD_WB` with latching the pre-fetched `ir_reg <= imem_rdata` simultaneously.
+   - Result: **Every steady-state non-WAIT instruction — including `LD` and `ST` — executes in exactly 2 clock cycles (30 MIPS at 60 MHz)** with zero forwarding muxes, zero hazards, and zero wakeup jitter.
    - Because PSM accesses DMEM at most once every 2 cycles (`S_EXEC`), Host SPI is guaranteed a zero-contention DMEM slot within ≤ 1 cycle without ever stalling the PSM.
 
 3. **Wide-Range 12-Bit + 8-Bit Fractional + Prescaled Baud Dividers (`src/flex_timer.sv`):**

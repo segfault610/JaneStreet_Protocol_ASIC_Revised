@@ -9,8 +9,23 @@ FlexPSM pairs a **strictly 2-cycle, hazard-free 8-bit PSM-16 Programmable State 
 
 - [Architecture & Block Diagram](docs/architecture.md)
 - [PSM-16 ISA, 256-Port I/O Map & Host SPI](docs/isa.md)
-- [Verification Plan (Vplan)](docs/vplan.md)
+- [Verification Plan & Sign-Off Results (Vplan)](docs/vplan.md)
+- [Chameleon96 FPGA Prototyping & Standalone C Testing Guide](docs/fpga_guide.md)
 - [Tiny Tapeout Datasheet](docs/info.md)
+
+## Physical Sign-Off Summary (IHP 130nm `sg13cmos5l`, 8×4 Tiles, 60 MHz)
+
+| Metric | Sign-Off Result |
+|---|---|
+| **Die / Core Size** | `1,724.16 µm × 710.64 µm` (`1.225 mm²`, 8×4 tiles) |
+| **Hard Macros** | `2 × RM_IHPSG13_1P_1024x16_c2_bm_bist` (`159,347 µm²`, custom Metal4 PDN) |
+| **Standard Cells & Utilization** | `23,873` cells (`317,979 µm²`), **39.5% total / 30.3% stdcell** |
+| **Slow Corner (`1.08 V, 125°C`)** | **`+0.809 ns` setup (`63.09 MHz` Fmax)**, **`+0.383 ns` hold** (0 violations) |
+| **Typical Corner (`1.20 V, 25°C`)** | **`+6.840 ns` setup (`101.83 MHz` Fmax)**, **`+0.205 ns` hold** (0 violations) |
+| **Fast Corner (`1.32 V, -40°C`)** | **`+9.032 ns` setup (`153.43 MHz` Fmax)**, **`+0.088 ns` hold** (0 violations) |
+| **DRC / Antenna / LVS / Precheck** | **0 routing DRCs**, **0 antenna**, **0 LVS errors**, **Tiny Tapeout KLayout Precheck PASS** |
+| **Gate-Level Sim (`GATES=yes`)** | **8/8 full-chip protocol tests PASS** on post-layout IHP stdcell + SRAM netlist |
+| **Total Power (`60 MHz` typ)** | **`10.26 mW`** |
 
 ## Implemented Protocol Firmware (`programs/`)
 
