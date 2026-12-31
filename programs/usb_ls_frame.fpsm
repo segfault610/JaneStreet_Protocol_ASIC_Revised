@@ -1,0 +1,64 @@
+; ============================================================================
+; FlexPSM Protocol Program 6: USB Low-Speed (1.5 Mbit/s) NRZI + Bit-Stuff + SE0 + CRC16
+;   Differential D+ = P0 (ASSIST_P), D- = P1 (ASSIST_N)
+;   At 60 MHz, 1.5 Mbit/s = 40 cycles/bit = 320 cycles/byte!
+; ============================================================================
+.include "lib/wirefab.inc"
+.clock 60_000_000
+
+.fabric usb_ls {
+    ; SH0 TX at 1.5 Mbit/s (div=20 cycles/half-bit -> 40 cycles/bit)
+    shifter   SH0 : mode=TX, timer=TM0, edge=FALL, order=LSB
+    timer     TM0 : mode=BAUD_BIT, div=20, bits=8, trig=SH0_FLAG, reload=ON
+    ; Bit-Assist: NRZI + USB bit-stuffing (N=6 ones-only) + USB CRC-16 (0xA001 reflected)
+    bitassist BA0 : tx=SH0, line=NRZI, stuff=6, stuff_mode=USB, pin_p=P0, pin_n=P1, crc_width=16, crc_poly=0xA001, crc_order=LSB, crc_xor_out=1
+    ; EOP 2-bit SE0 timer (80 cycles)
+    timer     TM1 : mode=DEADLINE, period=80, reload=OFF
+}
+
+main:
+    CALL init_fabric
+
+pkt_loop:
+    @budget 240                     ; 1.5 Mbit/s = 320 cyc/byte -> ample margin!
+    @host_pull Q_HOST_TX, r0        ; r0 = payload length (after PID)
+    @crc_reset_ones r7              ; USB CRC-16 init = 0xFFFF
+
+    ; Reset NRZI/stuffer codec to J-state
+    LOAD r7, 0xAE                   ; stuff=6, ones_only=1, nrzi_init=1, reset=1
+    OUT  r7, PORT_BA_STUFF
+
+    ; Send USB SYNC (0x80 LSB-first = KJKJKJKK) + DATA0 PID (0xC3)
+    LOAD r1, 0x80
+    @tx_wait SH0, r1
+    LOAD r1, 0xC3
+    @tx_wait SH0, r1
+
+data_loop:
+    @budget 240
+    @host_pull Q_HOST_TX, r1
+    @crc_feed r1
+    @tx_wait SH0, r1
+    DEC  r0
+    JUMP NZ, data_loop
+
+    ; Transmit 16-bit USB CRC
+    IN   r1, PORT_BA_CRC_VAL0
+    @tx_wait SH0, r1
+    IN   r2, PORT_BA_CRC_VAL1
+    @tx_wait SH0, r2
+
+    ; Wait for final byte to finish shifting, then assert 2-bit SE0 EOP!
+    WAIT 0, 0x10                    ; TM0 done flag
+    LOAD r7, 0x3E                   ; force_se0=1 (both D+ and D- driven low!)
+    OUT  r7, PORT_BA_STUFF
+    LOAD r7, 0x01
+    OUT  r7, 0x77                   ; TM1 start (80 cycles = 2 USB LS bit times)
+    @wait_tick TM1
+    LOAD r7, 0xAE                   ; release SE0 -> return to J-state
+    OUT  r7, PORT_BA_STUFF
+
+    ; Push computed USB CRC-16 to host RX queue
+    @host_push Q_HOST_RX, r1
+    @host_push Q_HOST_RX, r2
+    JUMP pkt_loop

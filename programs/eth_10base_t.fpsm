@@ -1,0 +1,64 @@
+; ============================================================================
+; FlexPSM Protocol Program 5: 10BASE-T Ethernet (10 Mbit/s Manchester + CRC-32)
+;   Uses 16-bit Shifters + Bit-Assist IEEE 802.3 Manchester + Hardware CRC-32!
+;   At 60 MHz, 10 Mbit/s = 6 cycles/bit = 96 cycles/16-bit word = 48 instructions!
+;   TX: SH0 (16-bit) -> BITASSIST Manchester (manch_div=3) -> P0
+;   RX: P1 -> BITASSIST Manchester Decoder -> SH1 (MATCH_CONT 0x55D5 SFD) & SH2 (RX)
+; ============================================================================
+.include "lib/wirefab.inc"
+.clock 60_000_000
+
+.fabric eth10 {
+    ; 16-bit TX shifter clocked at 10 MHz (div=3 cycles per half-bit -> 6 cycles/bit)
+    shifter SH0 : mode=TX, width=16, timer=TM0, edge=FALL, order=LSB
+    timer   TM0 : mode=BAUD_BIT, div=3, bits=16, trig=SH0_FLAG, reload=ON
+
+    ; Hardware Bit-Assist: IEEE 802.3 Manchester + CRC-32 (reflected poly 0xEDB88320)
+    bitassist BA0 : tx=SH0, line=MANCHESTER, manch_div=3, pin_p=P0, rx_p=P1, crc_width=32, crc_poly=0xEDB88320, crc_order=LSB, crc_xor_out=1
+}
+
+main:
+    CALL init_fabric
+
+tx_frame_wait:
+    @budget 96                      ; 10 Mbit/s 16-bit word budget = 96 cycles!
+    @host_pull Q_HOST_TX, r0        ; r0 = payload byte count (even)
+    @crc_reset_ones r7              ; Init CRC-32 = 0xFFFFFFFF
+
+    ; Transmit 8-byte Ethernet Preamble (7x 0x55 + SFD 0xD5) as 4x 16-bit words
+    LOAD r1, 0x55
+    LOAD r2, 0x55
+    @tx_wait16 SH0, r2, r1          ; 0x55, 0x55
+    @tx_wait16 SH0, r2, r1          ; 0x55, 0x55
+    @tx_wait16 SH0, r2, r1          ; 0x55, 0x55
+    LOAD r2, 0xD5
+    @tx_wait16 SH0, r2, r1          ; 0x55, 0xD5 (SFD!)
+
+tx_payload_loop:
+    @budget 96                      ; Proven < 96 cycles per 16-bit word at 10 Mbit/s!
+    @host_pull Q_HOST_TX, r1        ; low byte
+    @crc_feed r1                    ; hardware CRC-32 (completes in 2 cycles!)
+    @host_pull Q_HOST_TX, r2        ; high byte
+    @crc_feed r2
+    @tx_wait16 SH0, r2, r1          ; stream 16-bit word at full 10 Mbit/s wire speed!
+    SUB  r0, 2
+    JUMP NZ, tx_payload_loop
+
+    ; Append 4-byte FCS (CRC-32) automatically from hardware CRC engine
+    IN   r1, PORT_BA_CRC_VAL0
+    IN   r2, PORT_BA_CRC_VAL1
+    @tx_wait16 SH0, r2, r1
+    IN   r1, PORT_BA_CRC_VAL2
+    IN   r2, PORT_BA_CRC_VAL3
+    @tx_wait16 SH0, r2, r1
+
+    ; Report computed FCS back to host RX queue for verification
+    IN   r1, PORT_BA_CRC_VAL0
+    @host_push Q_HOST_RX, r1
+    IN   r1, PORT_BA_CRC_VAL1
+    @host_push Q_HOST_RX, r1
+    IN   r1, PORT_BA_CRC_VAL2
+    @host_push Q_HOST_RX, r1
+    IN   r1, PORT_BA_CRC_VAL3
+    @host_push Q_HOST_RX, r1
+    JUMP tx_frame_wait

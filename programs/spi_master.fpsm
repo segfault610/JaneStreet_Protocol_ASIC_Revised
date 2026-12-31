@@ -1,0 +1,25 @@
+; ============================================================================
+; FlexPSM Protocol Program 2: Full-Duplex SPI Master (Mode 0, 5 MHz, Auto CS_n)
+;   MOSI = P0 (SH0 TX), MISO = P1 (SH1 RX), SCK = P2 (TM0), CS_n = P3 (TM1 CHAIN)
+; ============================================================================
+.include "lib/wirefab.inc"
+.clock 60_000_000
+.const SPI_HZ 5_000_000
+
+.fabric spi_master {
+    shifter SH0 : mode=TX, pin=P0, timer=TM0, edge=FALL, order=MSB
+    shifter SH1 : mode=RX, pin=P1, timer=TM0, edge=RISE, order=MSB
+    timer   TM0 : mode=BAUD_BIT, baud=SPI_HZ, bits=8, pin=P2, trig=SH0_FLAG, reload=OFF
+    timer   TM1 : mode=CHAIN, parent=TM0, pin=P3, pol=ACTIVE_LOW
+}
+
+main:
+    CALL init_fabric
+
+loop:
+    @budget 80                      ; 5 MHz SPI = 96 cycles/byte
+    @host_pull Q_HOST_TX, r0        ; Wait for byte from host
+    @tx_wait   SH0, r0              ; Start 8-bit SPI transaction (auto CS_n + SCK!)
+    @rx_wait   SH1, r1              ; Capture simultaneous MISO byte
+    @host_push Q_HOST_RX, r1        ; Push received byte to host RX ring
+    JUMP loop

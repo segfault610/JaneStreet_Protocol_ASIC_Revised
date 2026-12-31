@@ -1,0 +1,38 @@
+; ============================================================================
+; FlexPSM Protocol Program 7: CAN 2.0A Frame Generator (500 kbit/s, N=5 Stuff, CRC-15)
+;   At 60 MHz, 500 kbit/s = 120 cycles/bit = 960 cycles/byte!
+;   CAN TX on P0 (ASSIST_P), Bit-Stuffing N=5 both polarities, CRC-15 (poly 0x4599)
+; ============================================================================
+.include "lib/wirefab.inc"
+.clock 60_000_000
+
+.fabric can20a {
+    shifter   SH0 : mode=TX, timer=TM0, edge=FALL, order=MSB
+    timer     TM0 : mode=BAUD_BIT, div=60, bits=8, trig=SH0_FLAG, reload=ON
+    bitassist BA0 : tx=SH0, line=BYPASS, stuff=5, stuff_mode=BOTH, pin_p=P0, crc_width=15, crc_poly=0x4599, crc_order=MSB, crc_xor_out=0
+}
+
+main:
+    CALL init_fabric
+
+frame_loop:
+    @budget 300                     ; 500 kbit/s = 960 cycles/byte -> massive margin!
+    @host_pull Q_HOST_TX, r0        ; r0 = byte count
+    @crc_reset_zero r7              ; CAN CRC-15 initializes to 0
+    LOAD r7, 0xA5                   ; stuff=5, ones_only=0 (CAN), reset=1
+    OUT  r7, PORT_BA_STUFF
+
+send_byte:
+    @budget 300
+    @host_pull Q_HOST_TX, r1
+    @crc_feed r1
+    @tx_wait SH0, r1
+    DEC  r0
+    JUMP NZ, send_byte
+
+    ; Read hardware CAN CRC-15 and push to Q_HOST_RX for verification
+    IN   r2, PORT_BA_CRC_VAL1
+    IN   r1, PORT_BA_CRC_VAL0
+    @host_push Q_HOST_RX, r2
+    @host_push Q_HOST_RX, r1
+    JUMP frame_loop

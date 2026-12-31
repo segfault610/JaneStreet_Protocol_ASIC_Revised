@@ -1,0 +1,9 @@
+/* Device-tree overlay: loads flexpsm.rbf into Cyclone V FPGA without reboot. */
+/dts-v1/;
+/plugin/;
+
+&base_fpga_region {
+	firmware-name = "flexpsm.rbf";
+	fpga-bridges = <&fpga_bridge0 &fpga_bridge1 &fpga_bridge2 &fpga_bridge3>;
+	ranges;
+};

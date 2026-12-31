@@ -1,0 +1,63 @@
+# Tiny Tapeout project information
+project:
+  title:        "FlexPSM: Hybrid PSM-16 + WireFabric Protocol Emulator"
+  author:       "segfault610"
+  discord:      ""
+  description:  "Deterministic 2-cycle PSM-16 control core + autonomous 60 MHz WireFabric shifter/timer/LUT4/bit-assist fabric with static WCET verification"
+  language:     "SystemVerilog"
+  clock_hz:     60000000
+
+  # How many tiles your design occupies? A single tile is about 202x155 uM.
+  tiles: "8x4"
+
+  # Your top module name must start with "tt_um_". Make it unique by including your github username:
+  top_module:  "tt_um_segfault610_flexpsm"
+
+  # List your project's source files here (relative to ./src).
+  source_files:
+    - "sram_bb.v"
+    - "flex_pkg.sv"
+    - "flex_sram.sv"
+    - "flex_psm16.sv"
+    - "flex_timer.sv"
+    - "flex_shifter.sv"
+    - "flex_bitassist.sv"
+    - "flex_dmem_queues.sv"
+    - "flex_pinmux.sv"
+    - "flex_host_spi.sv"
+    - "tt_um_segfault610_flexpsm.sv"
+
+# The pinout of your project. Leave unused pins blank. DO NOT delete or add any pins.
+pinout:
+  # Inputs
+  ui[0]: "host_sck"
+  ui[1]: "host_cs_n"
+  ui[2]: "host_mosi"
+  ui[3]: "P8 (proto in 0)"
+  ui[4]: "P9 (proto in 1)"
+  ui[5]: "P10 (proto in 2)"
+  ui[6]: "P11 (proto in 3)"
+  ui[7]: "P12 (proto in 4)"
+
+  # Outputs
+  uo[0]: "host_miso"
+  uo[1]: "host_irq"
+  uo[2]: "P13 (proto out 0)"
+  uo[3]: "P14 (proto out 1)"
+  uo[4]: "P15 (proto out 2)"
+  uo[5]: "P16 (proto out 3)"
+  uo[6]: "P17 (proto out 4)"
+  uo[7]: "P18 (proto out 5)"
+
+  # Bidirectional pins
+  uio[0]: "P0 (proto bidir/OD 0)"
+  uio[1]: "P1 (proto bidir/OD 1)"
+  uio[2]: "P2 (proto bidir/OD 2)"
+  uio[3]: "P3 (proto bidir/OD 3)"
+  uio[4]: "P4 (proto bidir/OD 4)"
+  uio[5]: "P5 (proto bidir/OD 5)"
+  uio[6]: "P6 (proto bidir/OD 6)"
+  uio[7]: "P7 (proto bidir/OD 7)"
+
+# Do not change!
+yaml_version: 6

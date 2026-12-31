@@ -1,0 +1,46 @@
+; ============================================================================
+; FlexPSM Protocol Program 1: Full-Duplex UART Transceiver (8N1)
+; Supports 9600 baud through 3 Mbaud via fractional divider (default 1 Mbaud).
+;   TX: SH0 + TM0 -> P0 (pulls from Q_HOST_TX)
+;   RX: SH1 + TM1 <- P1 (pushes to Q_HOST_RX, wakes host via IRQ)
+; ============================================================================
+.include "lib/wirefab.inc"
+.clock 60_000_000
+.const BAUD 1_000_000
+
+.fabric uart {
+    ; UART TX on P0 (Start=0, 8 data LSB-first, Stop=1 = 10 bits -> 20 edges)
+    shifter SH0 : mode=TX, pin=P0, timer=TM0, edge=FALL, start=0, stop=1, order=LSB
+    timer   TM0 : mode=BAUD_BIT, baud=BAUD, bits=10, trig=SH0_FLAG, reload=ON
+
+    ; UART RX on P1 (center-sampled on TM1 rising edge; 19 half-bits = 9.5 bits)
+    shifter SH1 : mode=RX, pin=P1, timer=TM1, edge=RISE, start=0, stop=1, order=LSB
+    timer   TM1 : mode=BAUD_BIT, baud=BAUD, edges=19, trig=P1_FALL, resync=OFF, reload=OFF
+}
+
+main:
+    CALL init_fabric
+
+loop:
+    @budget 48                      ; Even at 3 Mbaud = 200 cyc/byte -> huge margin!
+    ; Sleep until either Q_HOST_TX has a byte OR SH1 received a UART byte!
+    WAIT 2, 0x82                    ; bank2: bit7=Q0_NE, bit1=SH1_FLAG
+
+    ; Check if SH1 received a byte
+    IN r0, PORT_EV_BANK0
+    TEST r0, 0x02                   ; SH1_FLAG?
+    JUMP Z, check_tx
+    IN r1, 0x32                     ; SH1.DATA_LO (clears SH1_FLAG)
+    @host_push Q_HOST_RX, r1
+
+check_tx:
+    ; Check if Q_HOST_TX has data AND SH0 TX buffer is ready
+    IN r0, PORT_EV_BANK1
+    TEST r0, 0x10                   ; Q0_NE?
+    JUMP Z, loop
+    IN r0, PORT_EV_BANK0
+    TEST r0, 0x01                   ; SH0_FLAG (TX buf ready)?
+    JUMP Z, loop
+    LD r2, Q[Q_HOST_TX]+
+    OUT r2, 0x22                    ; SH0.DATA_LO -> auto-triggers TM0!
+    JUMP loop

@@ -1,0 +1,95 @@
+; ============================================================================
+; FlexPSM Protocol Program 3: I2C Master (400 kHz, Open-Drain + Clock Stretching)
+;   SDA = P0(OD), SCL = P1(OD) with hardware Pin-Matches-Output clock stretching
+;   Host TX framing: [addr_rw, len, data0, data1, ...]
+;   Host RX reply:   [ack_mask] (bit 0 = addr ACK, bit 1.. = byte ACKs, 0=ACK 1=NACK)
+; ============================================================================
+.include "lib/wirefab.inc"
+.clock 60_000_000
+.const I2C_HZ 400_000
+
+.fabric i2c_master {
+    ; SH0 drives SDA open-drain: 8 data bits MSB-first + 9th bit=1 (releases SDA for ACK!)
+    shifter SH0 : mode=TX, pin=P0(OD), timer=TM0, edge=FALL, stop=1, order=MSB
+    ; SH1 samples SDA on SCL rising edge: 8 bits + captures 9th ACK bit in STOP_BIT_VAL!
+    shifter SH1 : mode=RX, pin=P0, timer=TM0, edge=RISE, stop=0, order=MSB
+    ; TM0 generates 9 SCL pulses open-drain with hardware clock stretching!
+    timer   TM0 : mode=BAUD_BIT, baud=I2C_HZ, bits=9, pin=P1(OD), stretch=PIN_MATCH, trig=SH0_FLAG, reload=OFF
+    ; TM1 is a short half-bit delay timer for START / STOP conditions
+    timer   TM1 : mode=DEADLINE, period=75, reload=OFF
+}
+
+main:
+    CALL init_fabric
+    ; Ensure GPIO fallback levels for START/STOP bit-bang on P0/P1 are 1 (released OD)
+    LOAD r0, 0x03
+    OUT  r0, PORT_GPIO_OUT_LO
+    OUT  r0, PORT_GPIO_OE_LO
+
+frame_loop:
+    @budget 200                     ; 400 kHz I2C = 1350 cycles/byte -> huge margin!
+    @host_pull Q_HOST_TX, r0        ; r0 = byte count (including address byte)
+    LOAD r3, 0x00                   ; r3 = cumulative NACK flag (0=all ACK)
+
+    ; Emit I2C START: switch P0/P1 to GPIO OD, pull SDA low while SCL high, then pull SCL low
+    CALL i2c_start
+
+byte_loop:
+    @host_pull Q_HOST_TX, r1        ; pull next byte (addr or payload)
+    @tx_wait   SH0, r1              ; shifts 8 bits + releases SDA on 9th clock!
+    @rx_wait   SH1, r2              ; wait for 9th clock completion
+    IN   r4, 0x3A                   ; SH1.STATUS: bit 3 = STOP_BIT_VAL (0=ACK, 1=NACK)
+    TEST r4, 0x08
+    JUMP Z, byte_acked
+    LOAD r3, 0x01                   ; record NACK
+byte_acked:
+    DEC  r0
+    JUMP NZ, byte_loop
+
+    ; Emit I2C STOP: SDA low -> SCL release -> SDA release
+    CALL i2c_stop
+    @host_push Q_HOST_RX, r3        ; report 0x00=ACK, 0x01=NACK to host
+    JUMP frame_loop
+
+i2c_start:
+    ; P0(SDA) & P1(SCL) -> GPIO Open-Drain (OUT_SEL=0, OD=1, OE=1 -> 0x50)
+    LOAD r5, 0x50
+    OUT  r5, 0xE0                   ; P0 = GPIO OD
+    OUT  r5, 0xE1                   ; P1 = GPIO OD
+    LOAD r5, 0x02                   ; SDA=0, SCL=1
+    OUT  r5, PORT_GPIO_OUT_LO
+    LOAD r5, 0x01
+    OUT  r5, 0x77                   ; TM1 SW start (half-bit setup)
+    @wait_tick TM1
+    LOAD r5, 0x00                   ; SDA=0, SCL=0
+    OUT  r5, PORT_GPIO_OUT_LO
+    LOAD r5, 0x01
+    OUT  r5, 0x77
+    @wait_tick TM1
+    ; Hand P0 back to SH0(OD) and P1 back to TM0(OD)
+    LOAD r5, 0x51                   ; OUT_SEL=SH0(1), OD=1, OE=1
+    OUT  r5, 0xE0
+    LOAD r5, 0x55                   ; OUT_SEL=TM0(5), OD=1, OE=1
+    OUT  r5, 0xE1
+    RET
+
+i2c_stop:
+    LOAD r5, 0x50
+    OUT  r5, 0xE0
+    OUT  r5, 0xE1
+    LOAD r5, 0x00                   ; SDA=0, SCL=0
+    OUT  r5, PORT_GPIO_OUT_LO
+    LOAD r5, 0x01
+    OUT  r5, 0x77
+    @wait_tick TM1
+    LOAD r5, 0x02                   ; SDA=0, SCL=1 (release SCL)
+    OUT  r5, PORT_GPIO_OUT_LO
+    LOAD r5, 0x01
+    OUT  r5, 0x77
+    @wait_tick TM1
+    LOAD r5, 0x03                   ; SDA=1, SCL=1 (STOP!)
+    OUT  r5, PORT_GPIO_OUT_LO
+    LOAD r5, 0x01
+    OUT  r5, 0x77
+    @wait_tick TM1
+    RET

@@ -1,0 +1,15 @@
+[options]
+mode prove
+depth 16
+
+[engines]
+smtbmc z3
+
+[script]
+read -formal -sv flex_pkg.sv
+read -formal -sv flex_pinmux.sv
+prep -top flex_pinmux
+
+[files]
+../../src/flex_pkg.sv
+../../src/flex_pinmux.sv

@@ -1,0 +1,36 @@
+; ============================================================================
+; FlexPSM Protocol Program 4: Concurrent UART <-> SPI Protocol Bridge!
+; Runs TWO independent protocols simultaneously on one chip with zero CPU polling:
+;   - UART RX on P1 (1 Mbaud) via SH0 + TM0
+;   - SPI Master (5 MHz, Mode 0, auto CS_n) on P2(MOSI), P3(MISO), P4(SCK), P5(CS_n)
+;     via SH1 + SH2 + TM1 + TM2
+;   Every byte received over UART is automatically bridged across SPI and its
+;   MISO response is pushed to Q_HOST_RX!
+; ============================================================================
+.include "lib/wirefab.inc"
+.clock 60_000_000
+.const BAUD   1_000_000
+.const SPI_HZ 5_000_000
+
+.fabric bridge {
+    ; UART RX on P1 (1 Mbaud 8N1) using SH0 + TM0
+    shifter SH0 : mode=RX, pin=P1, timer=TM0, edge=RISE, start=0, stop=1, order=LSB
+    timer   TM0 : mode=BAUD_BIT, baud=BAUD, edges=19, trig=P1_FALL, reload=OFF
+
+    ; SPI Master (Mode 0, 5 MHz) on P2(MOSI), P3(MISO), P4(SCK), P5(CS_n)
+    shifter SH1 : mode=TX, pin=P2, timer=TM1, edge=FALL, order=MSB
+    shifter SH2 : mode=RX, pin=P3, timer=TM1, edge=RISE, order=MSB
+    timer   TM1 : mode=BAUD_BIT, baud=SPI_HZ, bits=8, pin=P4, trig=SH1_FLAG, reload=OFF
+    timer   TM2 : mode=CHAIN, parent=TM1, pin=P5, pol=ACTIVE_LOW
+}
+
+main:
+    CALL init_fabric
+
+loop:
+    @budget 120                     ; 1 Mbaud UART = 600 cyc/byte -> 5x safety margin!
+    @rx_wait   SH0, r0              ; Sleep until UART byte arrives
+    @tx_wait   SH1, r0              ; Bridge byte onto SPI MOSI (auto CS_n + SCK!)
+    @rx_wait   SH2, r1              ; Capture SPI MISO reply
+    @host_push Q_HOST_RX, r1        ; Push reply into DMEM host ring queue
+    JUMP loop

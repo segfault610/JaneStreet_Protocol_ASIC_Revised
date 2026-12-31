@@ -1,0 +1,49 @@
+; ============================================================================
+; FlexPSM Protocol Program 8: Custom Undocumented Protocol + Polymorphic LUT4 Demo
+; Proves post-tapeout flexibility:
+;   1. Configures SH3 as a hardware 4-input LUT (4-bit parity generator on P8..P11 -> P13)
+;      running autonomously at wire speed with ZERO CPU cycles!
+;   2. Runs a custom 16-bit framed packet protocol on P0/P1 with CRC-8 (poly 0x07)
+;      and transforms every payload byte via hardware BITREV + XOR scrambling.
+; ============================================================================
+.include "lib/wirefab.inc"
+.clock 60_000_000
+
+.fabric custom_proto {
+    ; Polymorphic LUT4 on SH3: 4-input XOR parity (0x6996) of P8,P9,P10,P11 -> P13!
+    shifter SH3 : mode=LUT4, pin=P13, lut=0x6996, inputs=(P8,P9,P10,P11)
+
+    ; Custom 2 Mbit/s 16-bit framed link on P0 (TX) & P1 (RX)
+    shifter SH0 : mode=TX, width=16, pin=P0, timer=TM0, edge=FALL, order=MSB
+    shifter SH1 : mode=RX, width=16, pin=P1, timer=TM0, edge=RISE, order=MSB
+    timer   TM0 : mode=BAUD_BIT, div=15, bits=16, trig=SH0_FLAG, reload=OFF
+
+    ; CRC-8 (poly 0x07, MSB-first)
+    bitassist BA0 : crc_width=8, crc_poly=0x07, crc_order=MSB, crc_xor_out=0
+}
+
+main:
+    CALL init_fabric
+
+loop:
+    @budget 200
+    @host_pull Q_HOST_TX, r0        ; byte 0 (header)
+    @host_pull Q_HOST_TX, r1        ; byte 1 (payload)
+    @crc_reset_zero r7
+    @crc_feed r0
+    @crc_feed r1
+
+    ; Scramble payload with hardware BITREV + XOR 0xA5 before transmitting 16-bit word
+    BITREV r1
+    XOR    r1, 0xA5
+    @tx_wait16 SH0, r0, r1          ; TX 16-bit custom frame on P0
+    @rx_wait16 SH1, r2, r3          ; Simultaneous capture on P1
+
+    ; Descramble received payload and verify against CRC-8
+    XOR    r3, 0xA5
+    BITREV r3
+    IN     r4, PORT_BA_CRC_VAL0
+    @host_push Q_HOST_RX, r2
+    @host_push Q_HOST_RX, r3
+    @host_push Q_HOST_RX, r4
+    JUMP loop

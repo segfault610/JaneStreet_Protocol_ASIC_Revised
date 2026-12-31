@@ -1,0 +1,17 @@
+[options]
+mode prove
+depth 4
+
+[engines]
+smtbmc z3
+
+[script]
+read -formal -sv flex_pkg.sv
+read -formal -sv flex_sram.sv
+read -formal -sv flex_dmem_queues.sv
+prep -top flex_dmem_queues
+
+[files]
+../../src/flex_pkg.sv
+../../src/flex_sram.sv
+../../src/flex_dmem_queues.sv
