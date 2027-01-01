@@ -13,7 +13,7 @@ All harnesses share the same LW-bridge base address (`0xFF230000`) and expose an
 | `psm16_core.rbf` | `fpga/subsystems/psm16_core_harness.sv` | `fpga/host/psm16_core_test.c` | `0x50534D31` (`PSM1`) | `flex_psm16` ALU, `BITREV`, `CALL`/`RET`, `WAIT_T` sticky `M` flag, `SET_IRQ`, exact 2-cycle/instr cycle counter |
 | `bitassist_crc.rbf` | `fpga/subsystems/bitassist_harness.sv` | `fpga/host/bitassist_crc_test.c` | `0x42415354` (`BAST`) | Hardware IEEE 802.3 CRC-32 (`0xCBF43926` + 64 KB random soak), USB CRC-16, CAN CRC-15 vs C reference |
 | `wirefab_shifter_timer.rbf` | `fpga/subsystems/wirefab_harness.sv` | `fpga/host/wirefab_shifter_timer_test.c` | `0x57464142` (`WFAB`) | Polymorphic `LUT4` 16/16 truth-table sweep, I²C hardware clock stretching pause/resume, open-drain safety |
-| `flexpsm_system.rbf` | `fpga/rtl/flexpsm_harness.sv` | `fpga/host/flexpsm_system_test.c` | `0x4650534D` (`FPSM`) | Complete unchanged ASIC `tt_um_segfault610_flexpsm`: 15 MHz Host SPI, UART 3 Mbaud, SPI 5 MHz, 10BASE-T Ethernet + P0 edges, USB LS + SE0 cycles, Custom 16-bit + LUT4 |
+| `flexpsm_system.rbf` | `fpga/rtl/flexpsm_harness.sv` | `fpga/host/flexpsm_system_test.c` | `0x4650534D` (`FPSM`) | Complete unchanged ASIC `tt_um_segfault610_flexpsm`: **9 live tests** — Host SPI 15 MHz, UART 3M, SPI 5M, 10BASE-T + P0 edges, USB LS + SE0, LUT4 + Custom 16b, CAN 2.0A + bit-stuff/CRC-15, WS2812 800 kHz, Deadline `M` negative, Queue overflow/underflow guard |
 
 ---
 
@@ -102,7 +102,8 @@ gcc -O2 -Wall -o flexpsm_system_test        flexpsm_system_test.c
 | **Baseline** | Initial clean RTL | `-0.480 ns` (FAIL) | `-0.665 ns` (FAIL) | `4,247` (10%) | `4` |
 | **Pass 1** | Shared CRC-4 + registered 1-hot MSB/mask + single Queue addr calc + 1-bit full | `+1.002 ns` (PASS) | `+0.839 ns` (PASS) | `3,981` (9%) | `4` |
 | **Pass 2** | Registered `crc_in_byte` breaking `IMEM -> io_wdata -> CRC4` path | `+2.717 ns` (PASS) | `+2.746 ns` (PASS) | `3,938` (9%) | `4` |
-| **Final (Sign-Off RTL)** | Registered `ir_reg` + `S_EXEC` IMEM pre-fetch (decouples IHP 7.5 ns SRAM read) | **`+2.331 ns` (PASS)** | **`+2.226 ns` (PASS)** | **`3,954` (9%)** | `4` |
+| **Pass 3 (SRAM Timing)** | Registered `ir_reg` + `S_EXEC` IMEM pre-fetch (decouples IHP 7.5 ns SRAM read) | `+2.331 ns` (PASS) | `+2.226 ns` (PASS) | `3,954` (9%) | `4` |
+| **Final (v2 Sign-Off RTL)** | Edge-blanked resync polish + `EXT_CLK` & continuous RX auto-reload fixes | **`+2.798 ns` (PASS)** | **`+3.000 ns` (PASS)** | **`3,942` (9%)** | `4` |
 
 ### 5.2 All Four Standalone Images Verified Live on Chameleon96 Hardware (`60.02 MHz`)
 
@@ -110,5 +111,5 @@ gcc -O2 -Wall -o flexpsm_system_test        flexpsm_system_test.c
 |---|---:|---:|---:|---|
 | `psm16_core.rbf` | `+5.330 ns` | `+5.325 ns` | `860` (2%) | **PASS** (`0x50534D31`, 25 cycles = 1 boot + 12×2, `Scratch0=0xE2`, `Scratch1=0x5A`, `M=1`, `IRQ=1`) |
 | `bitassist_crc.rbf` | `+2.024 ns` | `+1.794 ns` | `1,025` (2%) | **PASS** (`0x42415354`, CRC-32 `0xCBF43926`, 1,000 random frames / 64 KB 0 errors, USB CRC-16 `0x118F`, CAN CRC-15 `0x5A81`) |
-| `wirefab_shifter_timer.rbf` | `+5.680 ns` | `+5.952 ns` | `1,119` (3%) | **PASS** (`0x57464142`, LUT4 16/16, I²C clock stretch pause/resume, open-drain check) |
-| `flexpsm_system.rbf` | `+2.331 ns` | `+2.226 ns` | `3,954` (9%) | **PASS** (`0x4650534D`, 15 MHz Host SPI, UART 3M, SPI 5M, 10BASE-T 10M, USB LS 1.5M, LUT4 + Custom 16b — 0 errors) |
+| `wirefab_shifter_timer.rbf` | `+6.151 ns` | `+6.085 ns` | `1,108` (3%) | **PASS** (`0x57464142`, LUT4 16/16, I²C clock stretch pause/resume, open-drain check) |
+| `flexpsm_system.rbf` | `+2.798 ns` | `+3.000 ns` | `3,942` (9%) | **PASS (9/9)** (`0x4650534D`, 150 rounds each: UART 3M, SPI 5M, 10BASE-T + 74,712 P0 edges, USB LS + 13,200 SE0 cyc, LUT4/16b, CAN 2.0A + 1,560 stuffed edges, WS2812 800 kHz + 385 edges, Deadline `M=0->1->1->0`, Queue overflow/underflow guard) |

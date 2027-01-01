@@ -51,9 +51,9 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install iverilog
+      - name: Install iverilog & verilator
         shell: bash
-        run: sudo apt-get update && sudo apt-get install -y iverilog
+        run: sudo apt-get update && sudo apt-get install -y iverilog verilator
 
       - name: Setup python
         uses: actions/setup-python@v7
@@ -64,19 +64,64 @@ jobs:
         shell: bash
         run: pip install -r test/requirements.txt
 
-      - name: Run full-chip Cocotb tests (RTL Generic SRAM)
+      - name: Run 14 full-chip Cocotb tests (RTL Generic SRAM)
         run: |
           cd test
           make clean
           make
           python -m cocotb_tools.check_results results.xml
 
-      - name: Run full-chip Cocotb tests (IHP Foundry SRAM Behavioral Models)
+      - name: Run 14 full-chip Cocotb tests (IHP Foundry SRAM Behavioral Models)
         run: |
           cd test
           make clean
           make MACROS=1
           python -m cocotb_tools.check_results results.xml
+
+      - name: Run 14 full-chip Cocotb tests on Verilator + Coverage Report
+        run: |
+          make -C tb coverage
+          python3 - <<'PY'
+          import os
+          info = "tb/build/coverage.info"
+          if not os.path.exists(info):
+              raise SystemExit("coverage.info not found")
+          cur = None
+          files = {}
+          with open(info) as f:
+              for line in f:
+                  line = line.strip()
+                  if line.startswith("SF:"):
+                      cur = line[3:]
+                      files.setdefault(cur, [0, 0])
+                  elif line.startswith("DA:") and cur:
+                      _, cnt = line[3:].split(",")
+                      files[cur][1] += 1
+                      if int(cnt) > 0:
+                          files[cur][0] += 1
+          rows = []
+          tot_h = tot_a = 0
+          for k, (h, a) in sorted(files.items()):
+              if "/src/" in k:
+                  name = os.path.basename(k)
+                  tot_h += h; tot_a += a
+                  pct = (100.0 * h / a) if a else 0.0
+                  rows.append(f"| `{name}` | {h}/{a} | **{pct:.1f}%** |")
+          tot_pct = (100.0 * tot_h / tot_a) if tot_a else 0.0
+          summary = "\n".join([
+              "### Verilator RTL Line Coverage (`src/`, 14/14 Cocotb tests)",
+              "| Module | Covered / Total Lines | Coverage |",
+              "|---|---:|---:|",
+              *rows,
+              f"| **Total `src/`** | **{tot_h}/{tot_a}** | **{tot_pct:.1f}%** |",
+              ""
+          ])
+          print(summary)
+          gs = os.environ.get("GITHUB_STEP_SUMMARY")
+          if gs:
+              with open(gs, "a") as out:
+                  out.write(summary + "\n")
+          PY
 
       - name: Test Summary
         uses: test-summary/action@v2.6
@@ -84,7 +129,7 @@ jobs:
           paths: "test/results.xml"
         if: always()
 
-      - name: Upload waveform and test results
+      - name: Upload waveform, coverage, and test results
         if: success() || failure()
         uses: actions/upload-artifact@v7
         with:
@@ -92,4 +137,5 @@ jobs:
           path: |
             test/tb.fst
             test/results.xml
+            tb/build/coverage.info
             test/output/*

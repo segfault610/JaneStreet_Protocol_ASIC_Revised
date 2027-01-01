@@ -1,9 +1,9 @@
 # Master Frontend Verification Makefile for FlexPSM
 # Targets:
 #   make unit      - PSM-16 differential (flexsim vs RTL) + Datapath unit tests
-#   make formal    - All 3 SymbiYosys unbounded k-induction formal proofs
-#   make mutate    - Mutation testing (verifies testbenches catch injected RTL bugs)
-#   make asm       - Assemble & flexcheck WCET verify all 8 protocol programs
+#   make formal    - All 4 SymbiYosys unbounded k-induction formal proofs
+#   make mutate    - Mutation testing (12 mutants across 5 modules)
+#   make asm       - Assemble & flexcheck WCET verify all 12 protocol programs
 #   make system    - Full-chip Cocotb protocol suite (RTL generic SRAM)
 #   make macros    - Full-chip Cocotb protocol suite (IHP RM_IHPSG13_1P_1024x16 models)
 #   make coverage  - Full-chip Cocotb on Verilator with line/toggle/branch coverage
@@ -32,6 +32,7 @@ formal:
 	cd formal && sby -f formal_pinmux.sby
 	cd formal && sby -f formal_psm16.sby
 	cd formal && sby -f formal_queues.sby
+	cd formal && sby -f formal_timer.sby
 
 mutate:
 	python3 unit/mutate.py
@@ -53,4 +54,4 @@ $(BUILD):
 	mkdir -p $@
 
 clean:
-	rm -rf $(BUILD) formal/formal_pinmux formal/formal_psm16 formal/formal_queues unit/psm_vectors.txt
+	rm -rf $(BUILD) formal/formal_pinmux formal/formal_psm16 formal/formal_queues formal/formal_timer unit/psm_vectors.txt

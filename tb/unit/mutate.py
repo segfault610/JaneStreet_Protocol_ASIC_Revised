@@ -59,6 +59,48 @@ MUTANTS = [
         "fb = st[0]; // MUTANT: drop data input in reflected CRC",
         "datapath",
     ),
+    (
+        "timer_break_resync_blank",
+        "flex_timer.sv",
+        "resync_armed <= 1'b0;",
+        "resync_armed <= 1'b1; // MUTANT: fail to blank second edge!",
+        "formal_timer",
+    ),
+    (
+        "timer_break_i2c_stretch",
+        "flex_timer.sv",
+        "wire stretch_pause = stretch_en && out_state && !sel_pin;",
+        "wire stretch_pause = 1'b0; // MUTANT: disable I2C stretch!",
+        "datapath",
+    ),
+    (
+        "shifter_break_lut4",
+        "flex_shifter.sv",
+        "assign lut4_out = is_lut4 ? shiftbuf[lut_idx] : 1'b0;",
+        "assign lut4_out = 1'b0; // MUTANT: disable LUT4 output!",
+        "datapath",
+    ),
+    (
+        "pinmux_break_hiz",
+        "flex_pinmux.sv",
+        "assign uio_oe[b]  = od_en ? (act_oe && !val) : act_oe;",
+        "assign uio_oe[b]  = 1'b1; // MUTANT: drive Hi-Z pins!",
+        "formal_pinmux",
+    ),
+    (
+        "queues_break_arbiter",
+        "flex_dmem_queues.sv",
+        "wire host_grant = host_req && !psm_active;",
+        "wire host_grant = host_req; // MUTANT: allow simultaneous PSM+Host SRAM collision!",
+        "formal_queues",
+    ),
+    (
+        "psm_break_sticky_missed",
+        "flex_psm16.sv",
+        "flex_pkg::SYS_NOP:     pc <= next_pc;",
+        "flex_pkg::SYS_NOP:     begin flag_m <= 1'b0; pc <= next_pc; end // MUTANT: NOP clears M!",
+        "formal_psm16",
+    ),
 ]
 
 
@@ -101,11 +143,18 @@ def run_mutant(name: str, filename: str, old: str, new: str, suite: str) -> bool
             )
             res = subprocess.run(["vvp", "-n", vvp], cwd=tmp, capture_output=True, text=True)
             killed = "FAIL" in res.stdout
-        elif suite == "formal_pinmux":
+        elif suite in ("formal_pinmux", "formal_timer", "formal_queues", "formal_psm16"):
+            top_map = {
+                "formal_pinmux": ("flex_pinmux", "flex_pkg.sv flex_pinmux.sv"),
+                "formal_timer":  ("flex_timer",  "flex_pkg.sv flex_timer.sv"),
+                "formal_queues": ("flex_dmem_queues", "flex_pkg.sv flex_sram.sv flex_dmem_queues.sv"),
+                "formal_psm16":  ("flex_psm16",  "flex_pkg.sv flex_psm16.sv"),
+            }
+            top_mod, flist = top_map[suite]
             sby_cfg = (
-                "[options]\nmode prove\ndepth 8\n[engines]\nsmtbmc z3\n"
-                "[script]\nread -formal -sv flex_pkg.sv\nread -formal -sv flex_pinmux.sv\nprep -top flex_pinmux\n"
-                "[files]\nflex_pkg.sv\nflex_pinmux.sv\n"
+                "[options]\nmode prove\ndepth 10\n[engines]\nsmtbmc z3\n"
+                f"[script]\nread -formal -sv {flist}\nprep -top {top_mod}\n"
+                "[files]\n" + "\n".join(flist.split()) + "\n"
             )
             sby_file = os.path.join(tmp, "mut.sby")
             open(sby_file, "w").write(sby_cfg)

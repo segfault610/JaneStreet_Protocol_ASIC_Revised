@@ -1,0 +1,49 @@
+; ============================================================================
+; FlexPSM Protocol Program 12: Runtime Deadline Enforcement & Sticky MISSED Flag
+;   Honest negative/stress test proving timing overruns CANNOT hide silently:
+;     Host sends 0x00 -> fast path (4 cyc < 40 cyc deadline)  -> flags M=0
+;     Host sends 0x01 -> late path (56 cyc > 40 cyc deadline) -> flags M=1 (sticky!)
+;     Host sends 0x02 -> executes CLR_M                       -> flags M=0
+;   Pushes PORT_SYS_FLAGS (bit 3 = M) to Host RX Queue Q1 after each command.
+; ============================================================================
+.include "lib/wirefab.inc"
+.clock 60_000_000
+
+.fabric dl_test {
+    timer TM0 : mode=DEADLINE, period=40, trig=SW, reload=ON
+}
+
+main:
+    CALL init_fabric
+
+cmd_loop:
+    @host_pull Q_HOST_TX, r0        ; r0 = 0 (on-time), 1 (deliberately late), 2 (CLR_M)
+    CMP  r0, 0x02
+    JUMP Z, do_clr_m
+
+    ; Restart TM0 fresh (stop -> start+clear flag)
+    LOAD r7, 0x02
+    OUT  r7, 0x67                   ; TM0 SW_STOP
+    LOAD r7, 0x05
+    OUT  r7, 0x67                   ; TM0 SW_START + CLR_FLAG
+
+    CMP  r0, 0x01
+    JUMP NZ, do_wait
+
+    ; Deliberately overrun the 40-cycle deadline (loop 15x * 4 cyc = 60 cyc > 40!)
+    LOAD r1, 15
+burn:
+    DEC  r1
+    JUMP NZ, burn
+
+do_wait:
+    WAIT_T TM0, 1, 0x00             ; If TM0 already expired, sets sticky M=1 immediately!
+    IN   r2, PORT_SYS_FLAGS         ; Read {4'b0, M, E, C, Z}
+    @host_push Q_HOST_RX, r2
+    JUMP cmd_loop
+
+do_clr_m:
+    CLR_M                           ; Explicitly clear sticky M flag
+    IN   r2, PORT_SYS_FLAGS
+    @host_push Q_HOST_RX, r2
+    JUMP cmd_loop

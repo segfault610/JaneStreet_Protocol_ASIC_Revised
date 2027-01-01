@@ -1,0 +1,80 @@
+; ============================================================================
+; FlexPSM Protocol Program 11: Hardware SFD Pattern-Match RX + IEEE CRC-32 Check
+;   Demonstrates MATCH_CONT (16-bit masked continuous hardware detector) +
+;   simultaneous RX shifter + Bit-Assist hardware IEEE 802.3 CRC-32 verification!
+;   Pins: P0 = RX_DATA (input), P1 = RX_CLK (external clock input via EXT_CLK)
+;   Detects 16-bit Ethernet-style SFD (0x55D5), captures 4 payload bytes + 4-byte
+;   FCS, checks hardware CRC-32, and pushes [crc_ok(1/0), payload[0..3]] to Q1.
+; ============================================================================
+.include "lib/wirefab.inc"
+.clock 60_000_000
+
+.fabric eth_rx {
+    timer     TM0 : mode=EXT_CLK, pin=P1, trig=SW, reload=ON
+    shifter   SH0 : mode=MATCH_CONT, width=16, pin=P0, timer=TM0, edge=RISE, order=MSB, match=0x55D5, mask=0xFFFF
+    shifter   SH1 : mode=RX, width=8, pin=P0, timer=TM1, edge=RISE, order=MSB
+    timer     TM1 : mode=EXT_CLK, pin=P1, bits=8, trig=SW, reload=ON
+    bitassist BA0 : crc_width=32, crc_poly=0xEDB88320, crc_order=LSB, crc_xor_out=1
+}
+
+main:
+    CALL init_fabric
+    ; Start TM0 continuously so SH0 watches every incoming bit for 0x55D5 SFD
+    LOAD r7, 0x01
+    OUT  r7, 0x67                   ; TM0_CMD = SW_START
+
+wait_sfd:
+    @match_wait SH0, r7             ; Hardware wakes PSM-16 the exact cycle 0x55D5 completes!
+    ; Start 8-bit frame byte timer TM1 and reset CRC-32 to 0xFFFFFFFF
+    LOAD r7, 0x05                   ; SW_START + CLR_FLAG
+    OUT  r7, 0x77                   ; TM1_CMD = start 8-bit byte framing
+    @crc_reset_ones r7
+
+    ; Capture 4 payload bytes into r0..r3 while feeding hardware CRC-32
+    @rx_wait SH1, r0
+    @crc_feed r0
+    @rx_wait SH1, r1
+    @crc_feed r1
+    @rx_wait SH1, r2
+    @crc_feed r2
+    @rx_wait SH1, r3
+    @crc_feed r3
+
+    ; Capture 4-byte little-endian FCS and compare against hardware CRC-32!
+    LOAD r6, 0x01                   ; Assume CRC OK (1) until any byte mismatches
+
+    @rx_wait SH1, r4
+    IN   r5, PORT_BA_CRC_VAL0
+    CMP  r4, r5
+    JUMP Z, fcs1
+    LOAD r6, 0x00
+fcs1:
+    @rx_wait SH1, r4
+    IN   r5, PORT_BA_CRC_VAL1
+    CMP  r4, r5
+    JUMP Z, fcs2
+    LOAD r6, 0x00
+fcs2:
+    @rx_wait SH1, r4
+    IN   r5, PORT_BA_CRC_VAL2
+    CMP  r4, r5
+    JUMP Z, fcs3
+    LOAD r6, 0x00
+fcs3:
+    @rx_wait SH1, r4
+    IN   r5, PORT_BA_CRC_VAL3
+    CMP  r4, r5
+    JUMP Z, fcs_done
+    LOAD r6, 0x00
+fcs_done:
+    ; Stop TM1 until next SFD, clear any stale SH0 match, report [crc_ok, r0..r3]
+    LOAD r7, 0x02                   ; TM1 SW_STOP
+    OUT  r7, 0x77
+    LOAD r7, 0x21                   ; Clear SH0 match flag
+    OUT  r7, 0x2A
+    @host_push Q_HOST_RX, r6
+    @host_push Q_HOST_RX, r0
+    @host_push Q_HOST_RX, r1
+    @host_push Q_HOST_RX, r2
+    @host_push Q_HOST_RX, r3
+    JUMP wait_sfd

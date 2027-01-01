@@ -30,6 +30,7 @@ Rather than hardcoding fixed UART/SPI/I²C peripherals or building a large multi
 2. Issue `GET_ID` (`0x00`) and verify the chip replies `b"FPSM"`.
 3. Assemble any protocol program in `programs/` with `python3 tools/flexasm.py programs/uart_loopback.fpsm`, load it via `WRITE_IMEM` (`0x10`), and start execution via `SET_CTRL` (`0x02, 0x01`).
 4. Stream protocol payloads live through `PUSH_QUEUE(0)` (`0x20`) and read responses from `POP_QUEUE(1)` (`0x31`) when `uo[1]` (`host_irq`) asserts.
+5. Twelve ready-to-run protocol and negative-test programs are included in `programs/` (UART 3 Mbaud, SPI Master 5 MHz, SPI Slave `EXT_CLK`, I²C 400 kHz with hardware clock stretching, Concurrent UART↔SPI Bridge, 10BASE-T Ethernet Manchester TX & SFD/CRC-32 RX, USB 1.1 Low-Speed NRZI/SE0, CAN 2.0A Bit-Stuff + CRC-15, WS2812 800 kHz RGB LED, Custom 16-bit + `LUT4`, and a deadline-overrun negative test), verified by 14 full-chip Cocotb tests (RTL, IHP SRAM, Verilator coverage, and post-layout Gate-Level), 4 unbounded formal proofs, 12/12 mutation kills, and 9 live 60 MHz hardware tests on a Cyclone V SoC-FPGA.
 
 ## External hardware
 

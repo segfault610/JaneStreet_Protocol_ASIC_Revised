@@ -1,0 +1,48 @@
+; ============================================================================
+; FlexPSM Protocol Program 10: WS2812 Addressable LED 1-Wire Transmitter (800 kHz)
+;   Uses TM0 in DUAL_PWM one-shot mode on P0 (exact 16.67 ns pulse resolution!):
+;     Bit 0 -> T0H = 24 cycles (400 ns) HIGH, T0L = 51 cycles (850 ns) LOW
+;     Bit 1 -> T1H = 48 cycles (800 ns) HIGH, T1L = 27 cycles (450 ns) LOW
+;   Pulls bytes from Host TX Queue Q0, streams all 8 bits MSB-first on P0,
+;   then pushes 0x01 completion ack to Q1.
+; ============================================================================
+.include "lib/wirefab.inc"
+.clock 60_000_000
+
+.fabric ws2812 {
+    timer TM0 : mode=PWM, pin=P0, high=24, low=51, trig=SW, reload=OFF
+}
+
+main:
+    CALL init_fabric
+
+byte_loop:
+    @host_pull Q_HOST_TX, r0        ; r0 = next GRB color byte from Host Q0
+    LOAD r1, 8                      ; 8 bits per byte (MSB-first)
+
+bit_loop:
+    @budget 56                      ; 75 cycles/bit @ 60 MHz = 800 kHz WS2812 spec!
+    SL0  r0                         ; Shift MSB into Carry flag C
+    JUMP C, send_one
+
+send_zero:
+    LOAD r2, 23                     ; CMP_LO = 24 - 1 cycles HIGH (400 ns)
+    LOAD r3, 50                     ; CMP_HI = 51 - 1 cycles LOW  (850 ns)
+    JUMP fire_pulse
+
+send_one:
+    LOAD r2, 47                     ; CMP_LO = 48 - 1 cycles HIGH (800 ns)
+    LOAD r3, 26                     ; CMP_HI = 27 - 1 cycles LOW  (450 ns)
+
+fire_pulse:
+    OUT  r2, 0x62                   ; TM0_CMP_LO (high time)
+    OUT  r3, 0x63                   ; TM0_CMP_HI (low time)
+    LOAD r7, 0x05                   ; SW_START (bit 0) + CLR_FLAG (bit 2)
+    OUT  r7, 0x67                   ; Fire exact hardware PWM pulse on P0!
+    WAIT_T TM0, 1, 0x00             ; Zero-jitter wait until pulse completes & auto-clear
+    DEC  r1
+    JUMP NZ, bit_loop
+
+    LOAD r7, 0x01                   ; Push byte-complete ack to Host Q1
+    @host_push Q_HOST_RX, r7
+    JUMP byte_loop

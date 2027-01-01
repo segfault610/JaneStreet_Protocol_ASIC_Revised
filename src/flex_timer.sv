@@ -291,7 +291,7 @@ module flex_timer #(
                     if (edge_cnt == 8'd0) begin
                       tm_store_pulse <= 1'b1;
                       flag_r         <= 1'b1;
-                      if (auto_rel && trig_fire) begin
+                      if (auto_rel && (trig_src == 2'd0 || trig_fire)) begin
                         edge_cnt      <= reg_cmp_hi;
                         tm_load_pulse <= 1'b1;
                       end else begin
@@ -305,9 +305,11 @@ module flex_timer #(
               end else begin
                 // Internal fractional baud divider
                 if (resync_en && resync_armed && (sel_rise || sel_fall)) begin
-                  // Single-edge-per-tick resync: snap phase to half-bit center once per bit!
+                  // One-rule edge-blanked clock recovery (works for UART/CAN NRZ, USB NRZI, & Manchester!):
+                  // Snap phase to half-bit center once per bit and align next toggle to sample rise.
                   baud_cnt     <= div12;
                   presc_cnt    <= 7'd0;
+                  out_state    <= 1'b0;
                   resync_armed <= 1'b0;
                 end else if (!stretch_pause) begin
                   if (!presc_tick) begin
@@ -425,6 +427,37 @@ module flex_timer #(
       end
     end
   end
+
+`ifdef FORMAL
+  logic f_past_valid = 1'b0;
+  always_ff @(posedge clk) f_past_valid <= 1'b1;
+  always_comb if (!f_past_valid) assume(!rst_n);
+
+  always_ff @(posedge clk) begin
+    if (f_past_valid && $past(rst_n) && rst_n && !$past(soft_rst) && !soft_rst) begin
+      // 1. One-rule edge-blanked clock recovery invariant:
+      //    When resync fires in DUAL_BAUD_BIT, resync_armed clears to 0 (blocking any second
+      //    edge such as a mid-bit Manchester transition) and out_state aligns to 0 for sample rise.
+      if ($past(tmod) == 2'd1 && !$past(sw_stop) && !$past(chain_en) && !$past(ext_clk_en) &&
+          $past(active) && $past(resync_en) && $past(resync_armed) &&
+          ($past(sel_rise) || $past(sel_fall))) begin
+        assert(!resync_armed);
+        assert(!out_state);
+        assert(baud_cnt == $past(div12));
+      end
+
+      // 2. I2C clock-stretching safety invariant:
+      //    While stretch_pause is active (driving released OD=1 while external slave holds pin 0),
+      //    baud_cnt and out_state remain frozen (no lost clock edges!).
+      if ($past(tmod) == 2'd1 && !$past(sw_stop) && !$past(chain_en) && !$past(ext_clk_en) &&
+          $past(active) && $past(stretch_pause) &&
+          !($past(resync_en) && $past(resync_armed) && ($past(sel_rise) || $past(sel_fall)))) begin
+        assert(baud_cnt == $past(baud_cnt));
+        assert(out_state == $past(out_state));
+      end
+    end
+  end
+`endif
 endmodule
 
 `default_nettype wire

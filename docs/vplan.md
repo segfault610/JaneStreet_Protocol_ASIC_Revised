@@ -1,103 +1,123 @@
-# FlexPSM Verification Plan (Vplan)
+# FlexPSM Verification Plan (Vplan) & Sign-Off Report
 
-**Design Under Verification (DUV):** `tt_um_segfault610_flexpsm` (IHP 130nm SG13CMOS5L, 8×4 tiles, 60 MHz)  
-**Toolchain:** Verilator 5.x, Icarus Verilog 14, Cocotb 2.x, SymbiYosys (`sby` + Z3), Yosys, Quartus Lite 20.1 (Chameleon96 Cyclone V SoC-FPGA), LibreLane (IHP SG13CMOS5L), `flexasm` + `flexcheck` + `flexsim`.
+*New to hardware verification? Read [Start Here](start_here.md) first for plain-English definitions.*
+
+**Chip Under Test:** `tt_um_segfault610_flexpsm` (IHP 130nm `sg13cmos5l`, 8×4 tiles, 60 MHz)  
+**Open-Source Verification Stack:** Verilator 5, Icarus Verilog 14, Cocotb 2, SymbiYosys (`sby` + Z3), Yosys, LibreLane + OpenROAD + KLayout + Netgen LVS, Quartus Lite 20.1 + Chameleon96 Cyclone V SoC-FPGA.
 
 ---
 
-## 1. Verification Strategy & Layers
+## 1. Why Seven Independent Verification Layers?
 
-FlexPSM is verified across **seven independent, mutually reinforcing layers** so that architectural bugs, cycle-timing mismatches, open-drain electrical faults, SRAM arbitration races, FPGA hardware issues, and physical synthesis/netlist defects are caught before tapeout:
+No single test catches every bug. Simulation can miss rare corner cases; formal math proofs only check the properties you write; software models can share misunderstandings with the RTL. FlexPSM therefore uses **seven independent layers**, where each layer tries to break the design in a different way:
 
-| Layer | Methodology | Tools | Scope & Exit Criteria |
+| Layer | Plain-English Purpose | Tools | Measured Sign-Off Result |
 |---|---|---|---|
-| **L1. Static Compile-Time Proof** | CFG-based exact WCET analysis (`WCET = 2 × max_path`) & resource conflict checking | `tools/flexasm.py` (`flexcheck`) | 100% of `.fpsm` programs pass `@budget`, zero pin/shifter/timer conflicts, call-stack depth ≤ 8 |
-| **L2. Differential Golden Model** | Cycle-for-cycle, register-for-register, flag-for-flag lockstep equivalence against independent Python model | `tools/flexsim.py` + `tb/unit/tb_psm16_diff.sv` | ≥ 50 randomized + directed programs (≥ 15,000 cycles), **0 mismatches** |
-| **L3. Formal Verification** | Unbounded mathematical proof by **k-induction (`mode prove`)** | SymbiYosys (`sby`) + Z3 SMT solver | 3/3 formal proofs pass (`formal_pinmux`, `formal_psm16`, `formal_queues`) with 0 counterexamples |
-| **L4. Unit & Mutation Testing** | Directed block verification + deliberate RTL fault injection | `tb/unit/tb_datapath.sv`, `tb/unit/mutate.py` | 100% block tests pass; **100% mutation kill rate (6/6 mutants killed)** |
-| **L5. Full-Chip Protocol Suite (RTL + IHP SRAMs)** | End-to-end chip-level verification via Host SPI + physical pins (`ui_in`, `uo_out`, `uio`) | Cocotb + Icarus & Verilator (`test/test.py`, `MACROS=1`) | 8/8 full-chip protocol tests pass identically on Generic SRAM and foundry `RM_IHPSG13_1P_1024x16` models; Verilator code coverage collected |
-| **L6. Hardware-in-the-Loop FPGA Soak** | Unchanged chip RTL running live at **60 MHz** on Chameleon96 (Cyclone V `5CSEBA6U19I7`) | Quartus Lite 20.1 + `fpga/run_board.py` | Positive timing slack at 60 MHz; multi-second continuous random traffic soak across UART, SPI, Ethernet, USB, Custom/LUT4 with **0 byte errors** |
-| **L7. Physical & Gate-Level Sign-Off** | Post-P&R netlist simulation with IHP stdcells + IHP SRAM models + KLayout DRC/LVS/Precheck | LibreLane + `GATES=yes make` + Tiny Tapeout Precheck | 0 DRC, 0 LVS, 0 setup/hold violations (slow 1.08V 125°C & fast 1.32V -55°C), 8/8 `GATES=yes` tests pass |
+| **L1. Compile-Time Timing Proof** | Mathematically proves every protocol loop finishes inside its bit-time budget *before* simulation | `tools/flexasm.py` (`flexcheck`) | **12/12** `.fpsm` programs assemble (`3.4%–11.5%` IMEM) and pass all `@budget` WCET contracts |
+| **L2. Lockstep Golden Model** | Runs random programs on BOTH the Verilog CPU and an independent Python model, checking every register & flag on every clock cycle | `tools/flexsim.py` + `tb/unit/tb_psm16_diff.sv` | **50 programs / 15,000 cycles, 0 mismatches** |
+| **L3. Formal Math Proofs** | Uses an SMT solver (Z3) to mathematically prove safety rules hold for **all possible inputs forever** (unbounded k-induction) | SymbiYosys (`sby`) + Z3 (`mode prove`) | **4/4 PASS** (`formal_pinmux`, `formal_psm16`, `formal_queues`, `formal_timer`) |
+| **L4. Block Tests & Mutation Checks** | Tests each datapath block directly, then deliberately injects **12 realistic RTL bugs** one at a time to prove our tests actually catch them! | `tb/unit/tb_datapath.sv`, `tb/unit/mutate.py` | **5/5** datapath unit tests PASS; **12/12 mutants killed (100.0%)** |
+| **L5. Full-Chip Protocol & Negative Suite** | Drives the entire chip through real Host SPI & physical pins against independent protocol models — including error injection & negative tests | Cocotb + Icarus & Verilator (`test/test.py`, Generic + `MACROS=1` IHP SRAMs) | **14/14 PASS** (Generic SRAM), **14/14 PASS** (IHP SRAM `MACROS=1`), **14/14 PASS** (Verilator: **89.7% line coverage**) |
+| **L6. Live 60 MHz SoC-FPGA Hardware** | Runs the exact unchanged ASIC RTL at 60 MHz on a Cyclone V FPGA (Chameleon96), driven by standalone C programs over `/dev/mem` | Quartus Lite 20.1 + Chameleon96 (`fpga/host/*.c`) | **4/4 standalone `.rbf` images** + **9 live full-chip hardware tests** + multi-second soak (**0 errors**) |
+| **L7. Physical & Post-Layout Gate-Level** | Places & routes 23,800+ IHP 130nm gates + 2 foundry SRAMs, runs multi-corner STA, KLayout DRC, LVS, Precheck, and re-runs all 14 Cocotb tests on the final gate-level netlist | LibreLane + Tiny Tapeout Precheck + `GATES=yes` | **0 DRC, 0 Antenna, 0 LVS, 0 Setup/Hold Violations (Slow/Typ/Fast)**, Precheck PASS, **14/14 `GATES=yes` PASS** |
 
 ---
 
-## 2. Requirements-to-Verification Traceability Matrix (Vplan)
+## 2. Full-Chip System Test Matrix (`test/test.py` — 14 Diverse Tests)
 
-### 2.1 Plane 1 — PSM-16 Control Core (`src/flex_psm16.sv`)
+Each test runs identically on **Generic SRAM**, **Foundry IHP SRAM (`MACROS=1`)**, **Verilator**, and **Post-Layout Gate-Level (`GATES=yes`)**:
 
-| ID | Feature / Invariant | Verification Method | Test / Proof Reference | Target |
-|---|---|---|---|---|
-| `VP-CORE-01` | All 10 `ALU_IMM` & `ALU_REG` ops (`LOAD..CMP`) + Z/C flags | Differential golden model + Mutation | `tb_psm16_diff.sv`, `mutate.py` (`psm_flip_carry`, `psm_break_zero_flag`) | 100% cycle-exact |
-| `VP-CORE-02` | All 15 Shift/Rotate/Unary ops (`SL0..RR`, `SWAP`, `BITREV`, `NOT`, `INC`, `DEC`) | Differential golden model + Mutation + Full-chip | `tb_psm16_diff.sv`, `mutate.py` (`psm_break_bitrev`), `test_08` | 100% cycle-exact |
-| `VP-CORE-03` | Strictly 2-cycle T-state (`S_FETCH`/`S_LD_WB` → `S_EXEC`) incl. overlapped DMEM `LD` | Formal k-induction + Differential | `formal_psm16.sby`, `tb_psm16_diff.sv` | Proven unbounded |
-| `VP-CORE-04` | 8-deep Hardware Call Stack (`CALL`/`RET` conditional & unconditional) | Differential + Mutation | `tb_psm16_diff.sv`, `mutate.py` (`psm_drop_call_push`) | 100% pass |
-| `VP-CORE-05` | Halt/Stop safety (PC & SP frozen when `!run` or `halted`) | Formal k-induction | `formal_psm16.sby` | Proven unbounded |
-| `VP-CORE-06` | Zero-jitter `WAIT` / `WAIT_T` and sticky `MISSED` deadline flag (`CLR_M` only clears) | Formal k-induction + Full-chip protocols | `formal_psm16.sby`, `test_02..test_08` | Proven unbounded |
-| `VP-CORE-07` | I/O vs DMEM Queue bus mutual exclusion (`!(io && q)`) | Formal k-induction | `formal_psm16.sby` | Proven unbounded |
-
-### 2.2 Plane 2A — Dual-Mode Fractional Timers (`src/flex_timer.sv`)
-
-| ID | Feature / Invariant | Verification Method | Test / Proof Reference | Target |
-|---|---|---|---|---|
-| `VP-TM-01` | `DUAL_BAUD_BIT` 12-bit int + 8-bit frac + 3-bit prescaler (60 Hz – 15 MHz) | Full-chip UART (1–3 Mbaud), SPI (5 MHz), I²C (400 kHz), Eth (10 MHz), USB (1.5 MHz) | `test_02`, `test_03`, `test_04`, `test_05`, `test_06`, `test_07` | < 0.5% baud error |
-| `VP-TM-02` | `EXT_PIN_CLK` external clock edge stepping | Unit test (`MATCH_CONT` clocked externally) | `tb_datapath.sv` | 100% pass |
-| `VP-TM-03` | `CHAIN` mode (enable/disable tracks parent timer for zero-CPU SPI `CS_n`) | Full-chip SPI Master & UART-SPI Bridge | `test_03`, `test_05` | CS_n idles high, frames 8 clocks |
-| `VP-TM-04` | `STRETCH_EN` Pin-Matches-Output I²C clock stretching | Unit test + Full-chip 120-cycle slave stretch | `tb_datapath.sv`, `test_04` | Zero lost SCL edges |
-| `VP-TM-05` | `DEADLINE_16` periodic / one-shot timing | Full-chip I²C START/STOP + USB 2-bit SE0 EOP | `test_04`, `test_07` | Exact cycle delay |
-
-### 2.3 Plane 2B — Polymorphic 16-Bit Shifters (`src/flex_shifter.sv`)
-
-| ID | Feature / Invariant | Verification Method | Test / Proof Reference | Target |
-|---|---|---|---|---|
-| `VP-SH-01` | 8-bit & 16-bit double-buffered TX/RX with LSB/MSB ordering | Full-chip UART, SPI, Ethernet 16b, Custom 16b | `test_02`, `test_03`, `test_06`, `test_08` | 0 bit errors |
-| `VP-SH-02` | Auto Start/Stop bit injection & stop/ACK capture (`STOP_BIT_VAL`) | Full-chip UART (8N1) & I²C (8 data + 9th ACK/NACK) | `test_02`, `test_04`, `test_05` | Detects ACK & NACK |
-| `VP-SH-03` | `MATCH_CONT` 16-bit masked continuous hardware pattern detection | Unit test (Ethernet SFD `0x55D5`) | `tb_datapath.sv` | Exact match cycle |
-| `VP-SH-04` | Polymorphic `LUT4` mode (16-bit `SHIFTBUF` truth table over 4 pins) | Unit test (16/16 inputs) + Full-chip autonomous P8..P11 → P13 | `tb_datapath.sv`, `test_08` | 16/16 truth-table match |
-
-### 2.4 Plane 2C — Shared Bit-Assist Unit (`src/flex_bitassist.sv`)
-
-| ID | Feature / Invariant | Verification Method | Test / Proof Reference | Target |
-|---|---|---|---|---|
-| `VP-BA-01` | Parameterized CRC (CRC-8, CRC-15, CRC-16, IEEE 802.3 CRC-32) | Unit test (`"123456789"` → `0xCBF43926`) + Full-chip + Mutation | `tb_datapath.sv`, `test_06`, `test_07`, `test_08`, `mutate.py` | Bit-exact match |
-| `VP-BA-02` | IEEE 802.3 Manchester 10 Mbit/s line codec (`manch_div=3` @ 60 MHz) | Full-chip 10BASE-T Ethernet | `test_06` | Active transitions + FCS match |
-| `VP-BA-03` | USB Low-Speed NRZI + N=6 ones-only bit-stuffer + differential `SE0` EOP | Full-chip USB LS (`0xFF` triggers stuffing + 80-cyc SE0) | `test_07` | CRC-16 + SE0 verified |
-| `VP-BA-04` | CAN 2.0A N=5 both-polarity bit-stuffer + CRC-15 (`0x4599`) | Assembler/WCET + FPGA soak | `programs/can_node.fpsm` | Clean assembly & CRC-15 |
-
-### 2.5 Memory, Queues, Pin Matrix, and Host SPI
-
-| ID | Feature / Invariant | Verification Method | Test / Proof Reference | Target |
-|---|---|---|---|---|
-| `VP-Q-01` | 8 virtual ring queues in 2 KB SRAM; zero overflow / underflow | Formal k-induction + Full-chip | `formal_queues.sby`, `test_01..test_08` | Proven unbounded |
-| `VP-Q-02` | Zero-stall arbitration between PSM `LD`/`ST` and live Host SPI bursts | Formal k-induction + Full-chip + FPGA soak | `formal_queues.sby`, `test_02..test_08`, `fpga/run_board.py` | Proven mutually exclusive |
-| `VP-PM-01` | Open-drain invariant (`OD_EN=1` NEVER drives strong `1`) | Formal k-induction + Full-chip monitor + Mutation | `formal_pinmux.sby`, `test_04`, `mutate.py` | Proven unbounded |
-| `VP-PM-02` | Hi-Z safety (`OUT_HIZ` → `uio_oe=0`) & mutual exclusion of rise/fall | Formal k-induction | `formal_pinmux.sby` | Proven unbounded |
-| `VP-HOST-01` | Host SPI Mode 0 (`GET_ID`, `GET_STATUS`, `SET_CTRL`, `IMEM`/`DMEM` R/W, `Q` push/pop, `IO` peek/poke) | Full-chip RTL + `MACROS=1` + FPGA + Gate-Level | `test_01`, `fpga/sim/`, `fpga/run_board.py` | 100% pass up to 15 MHz SPI |
+| # | Test Name | Category | What It Exercises & Checks |
+|---:|---|---|---|
+| 1 | `test_01_host_spi_and_sram` | Host Interface | `GET_ID` (`FPSM`), IMEM write/readback, DMEM raw write/readback, halted I/O peek/poke |
+| 2 | `test_02_uart_loopback` | Baseline Protocol | 3 Mbaud full-duplex UART over physical `P0 -> P1` + `host_irq` assertion & clear |
+| 3 | `test_03_spi_master_loopback` | Baseline Protocol | 5 MHz SPI Master Mode 0 with zero-CPU chained `CS_n` (`TM1 CHAIN`) + `MOSI -> MISO` |
+| 4 | `test_04_i2c_master_with_clock_stretch` | Baseline + Stress | 400 kHz open-drain I²C Master vs external slave: **120-cycle clock stretch**, ACK (`0xA0`), missing-device **NACK** (`0x52`), cycle-by-cycle open-drain assertion |
+| 5 | `test_05_concurrent_uart_spi_bridge` | Concurrency | Dual-protocol live bridge: external 2 Mbaud UART TX → FlexPSM → 5 MHz SPI Master → external SPI Slave |
+| 6 | `test_06_ethernet_10base_t_and_crc32` | Stretch Goal | 10 Mbit/s IEEE 802.3 Manchester TX (`P0`) + hardware CRC-32 (`0xEDB88320`) vs `zlib.crc32` |
+| 7 | `test_07_usb_ls_nrzi_bitstuff_se0` | Stretch Goal | 1.5 Mbit/s USB Low-Speed NRZI + `N=6` ones-only bit-stuffing (`0xFF`) + differential `SE0` EOP (`≥ 60` cyc) + USB CRC-16 |
+| 8 | `test_08_custom_lut4_and_proto` | Post-Tapeout Flexibility | Autonomous hardware `LUT4` 4-bit parity (`P8..P11 -> P13`, all 16 inputs) + custom 16-bit `BITREV+XOR` scrambled protocol + hardware CRC-8 (`0x07`) |
+| 9 | `test_09_spi_slave_ext_clk` | **Device/Slave Mode** | SPI Slave clocked externally on `P2` (`EXT_PIN_CLK`), capturing MOSI and returning `prev_rx ^ 0x5A` on MISO |
+| 10 | `test_10_can_20a_bitstuff_crc15` | **Stretch Goal** | CAN 2.0A 500 kbit/s (`0x00`/`0xFF` forcing both-polarity `N=5` bit-stuffing) + hardware CRC-15 (`0x4599`) |
+| 11 | `test_11_ws2812_led_pwm_timing` | **1-Wire Pulse Protocol** | WS2812 800 kHz RGB LED via `DUAL_PWM`, measuring **every single high pulse width** (`400 ns` = 24 cyc vs `800 ns` = 48 cyc, ±1 cyc exact!) |
+| 12 | `test_12_eth_rx_sfd_and_bad_crc` | **RX Match + Error Injection** | Hardware 16-bit `MATCH_CONT` SFD (`0x55D5`) RX + hardware CRC-32 verifying **both valid frame (`crc_ok=1`) and 1-bit corrupted FCS (`crc_ok=0`)** |
+| 13 | `test_13_missed_deadline_negative` | **Negative / Timing Safety** | Deliberately overruns a 40-cycle `WAIT_T` deadline (60 cyc > 40): proves sticky `MISSED` (`M`) latches `1`, stays sticky across later on-time ticks, and clears only on `CLR_M` |
+| 14 | `test_14_queue_backpressure_and_overflow_guard` | **Negative / Memory Safety** | Pushes 20 bytes into a 16-byte ring (`Q0`): proves first 16 bytes stay intact (no wrap overwrite), extra 4 drop cleanly, and popping empty queue keeps count at `0` |
 
 ---
 
-## 3. Sign-Off Verification Results Summary
+## 3. Formal Proofs (`tb/formal/` — 4/4 Unbounded `mode prove`)
 
-| Layer | Status | Measured Sign-Off Result |
+| Proof File | Hardware Block | Mathematically Proven Invariants (All Inputs, All Time) |
 |---|---|---|
-| **L1. Static Compile-Time Proof (`flexasm`/`flexcheck`)** | **PASS** | 8/8 firmware programs assemble (5.1%–9.9% IMEM) and pass all `@budget` WCET contracts |
-| **L2. Differential Golden Model (`tb_psm16_diff.sv`)** | **PASS** | 50 randomized + directed programs (15,000 cycles), **0 mismatches** |
-| **L3. Formal Verification (`sby` + Z3, `mode prove`)** | **PASS** | 3/3 unbounded k-induction proofs (`formal_pinmux`, `formal_psm16`, `formal_queues`), 0 counterexamples |
-| **L4. Unit & Mutation Testing (`tb_datapath.sv`, `mutate.py`)** | **PASS** | CRC-32 `0xCBF43926`, LUT4 16/16, I²C stretch, `MATCH_CONT`; **6/6 mutants killed (100.0%)** |
-| **L5. Full-Chip Protocol Suite (`test/test.py`)** | **PASS** | **8/8 PASS** on Generic SRAM, **8/8 PASS** on IHP Foundry SRAM (`MACROS=1`), **8/8 PASS** on Verilator (`84.6%` line/point coverage) |
-| **L6. Chameleon96 Cyclone V 60 MHz Hardware** | **PASS** | 4/4 standalone `.rbf` bitstreams (`psm16_core`, `bitassist_crc`, `wirefab_shifter_timer`, `flexpsm_system`) + 4/4 standalone on-board C tests PASS + 10 s live soak (191 KB+ random traffic, 709K+ Ethernet edges, 123K+ USB SE0 cycles, 0 errors) |
-| **L7. IHP 130nm `sg13cmos5l` Physical & Gate-Level Sign-Off** | **PASS** | **63.09 MHz Slow (`+0.809 ns`) / 101.83 MHz Typ (`+6.840 ns`) / 153.43 MHz Fast (`+9.032 ns`)**; **0 setup & 0 hold violations** across all 3 corners; **0 routing DRC**, **0 antenna**, **0 LVS**, **Tiny Tapeout KLayout Precheck PASS**, **8/8 post-layout `GATES=yes` Cocotb PASS**; 39.5% total util (`30.3%` stdcell, 23,873 cells + 2 SRAMs), `10.26 mW` |
+| `formal_pinmux.sby` | `flex_pinmux.sv` | `OD_EN=1` **never** drives strong `1` (`uio_out==0`); `OUT_HIZ` forces `uio_oe==0`; `pin_rise` and `pin_fall` are mutually exclusive |
+| `formal_psm16.sby` | `flex_psm16.sv` | `io` and `dmem` strobes mutually exclusive; PC & SP frozen when halted/stopped; strictly 2-cycle steady-state transitions; sticky `M` flag **only** clears on `SYS_CLR_M` |
+| `formal_queues.sby` | `flex_dmem_queues.sv` | PSM and Host never collide on single-port SRAM; `q_full` and `!q_not_empty` never both true; queue count never exceeds configured ring size |
+| `formal_timer.sby` | `flex_timer.sv` | 1-rule edge-blanked resync clears `resync_armed` immediately (blocking double-triggering on mid-bit edges) and aligns `out_state=0`; I²C `stretch_pause` freezes `baud_cnt` & `out_state` |
 
 ---
 
-## 4. Running Verification Locally & in CI
+## 4. Mutation Score (`tb/unit/mutate.py` — 12/12 = 100.0% Killed)
+
+To verify that our tests actually catch bugs (not just pass vacuously), `mutate.py` injects 12 single-line RTL faults across 5 modules:
+- `flex_psm16.sv`: `psm_flip_carry`, `psm_drop_call_push`, `psm_break_zero_flag`, `psm_break_bitrev`, `psm_break_sticky_missed` (**5/5 KILLED**)
+- `flex_timer.sv`: `timer_break_resync_blank`, `timer_break_i2c_stretch` (**2/2 KILLED**)
+- `flex_shifter.sv`: `shifter_break_lut4` (**1/1 KILLED**)
+- `flex_bitassist.sv`: `bitassist_break_crc` (**1/1 KILLED**)
+- `flex_pinmux.sv`: `pinmux_break_opendrain`, `pinmux_break_hiz` (**2/2 KILLED**)
+- `flex_dmem_queues.sv`: `queues_break_arbiter` (**1/1 KILLED**)
+
+---
+
+## 5. Honest Code Coverage (Verilator, 14 Full-Chip Tests)
+
+| RTL File | Line Coverage | Notes |
+|---|---:|---|
+| `src/flex_dmem_queues.sv` | **100.0%** (`116/116`) | All ring sizes, arbiter paths, overflow/underflow guards covered |
+| `src/flex_sram.sv` | **100.0%** (`29/29`) | Fully covered |
+| `src/flex_host_spi.sv` | **96.4%** (`238/247`) | All opcodes covered |
+| `src/flex_shifter.sv` | **93.2%** (`232/249`) | TX/RX 8b+16b, Start/Stop/ACK, `MATCH_CONT`, `LUT4` covered |
+| `src/flex_psm16.sv` | **92.9%** (`301/324`) | Remaining lines covered by `tb_psm16_diff.sv` (50 random programs) |
+| `src/flex_timer.sv` | **89.7%** (`269/300`) | Baud, frac, `EXT_CLK`, `CHAIN`, `PWM`, `DEADLINE`, stretch, resync covered |
+| `src/tt_um_segfault610_flexpsm.sv` | **89.7%** (`140/156`) | Top-level mux & system regs covered |
+| `src/flex_pinmux.sv` | **82.2%** (`88/107`) | Remaining lines are unused pin indices / edge-event banks |
+| `src/flex_bitassist.sv` | **77.4%** (`264/341`) | CRC-8/15/16/32, TX stuff, NRZI, Manchester TX, SE0 covered; RX NRZI/Manchester decode branches not yet driven externally |
+| **Total `src/` Line Coverage** | **89.7%** (`1,677/1,869`) | Strict combined Verilator line+toggle+branch points: **58.0%** (`1,101/1,877`) |
+
+---
+
+## 6. Real Bugs Found & Fixed by Verification
+
+Transparency matters — here are real hardware & tooling bugs our verification suite actually caught before tapeout:
+
+| Caught By | Real Bug Discovered | Root-Cause Fix |
+|---|---|---|
+| **Architecture review** | 8-bit timer divider overflowed below 117 kbaud (`60M / (2*9600) = 3125 > 255`) | Expanded timer to 12-bit int + 8-bit frac + 3-bit prescaler (`60 Hz – 15 MHz`) |
+| **Pre-Quartus FPGA sim** | 15 MHz Host SPI (`clk/4`) shifted `MISO` 1 bit late due to 2-FF sync lag | Shifted `MISO` on `sck_rise` with `tx_load_pend` lookahead mux |
+| **Chameleon96 Cyclone V STA** | Baseline RTL missed 60 MHz (`-0.665 ns`) in Bit-Assist 32-bit CRC + Queue mux | Shared single CRC-4 unit + registered `crc_in_byte` + 1-bit full check (`+3.4 ns` gain) |
+| **IHP 130nm Slow-Corner STA** | `7.5 ns` Slow-corner SRAM `A_CLK -> A_DOUT` caused `-2.59 ns` setup fail | Added registered `ir_reg` + `S_EXEC` IMEM pre-fetch (`+8.37 ns` pre-PnR gain → `64.9 MHz` Slow Fmax, `+1.26 ns` post-PnR slack!) |
+| **New `test_09_spi_slave_ext_clk`** | `EXT_CLK` mode stopped after 1 byte when `trig_src == 0` (`SW` continuous) | Fixed `flex_timer.sv` line 294 to check `(trig_src == 2'd0 || trig_fire)` |
+| **New `test_09` & `test_12`** | Continuous RX auto-reload overwrote `bit_cnt <= 0` when `sel_load` & `sel_shift` coincided | Moved `sel_load` reset after `sel_shift`/`sel_store` in `flex_shifter.sv` |
+
+---
+
+## 7. Honest Limitations — What Is NOT Tested
+
+- **No physical external USB PC, Ethernet switch, or CAN transceiver attached yet:** FPGA tests verify the complete unchanged ASIC at real 60 MHz using physical pin-pair wire ties, HPS external pin injection, live transition/SE0 counters, and independent protocol models in simulation.
+- **Bit-Assist RX NRZI/Manchester hardware decoders:** `flex_bitassist.sv` TX paths (CRC-8/15/16/32, CAN/USB bit-stuffing, NRZI, 10BASE-T Manchester, SE0) are thoroughly verified in simulation and on the Cyclone V FPGA; the optional RX Manchester/NRZI decode path has lower coverage (`77.4%` file line coverage) and is left as future software/testbench expansion.
+- **Actual Tiny Tapeout top-level mux I/O delays:** As with all Tiny Tapeout submissions prior to shuttle integration, external TT mux pad delays use standard PDK I/O timing assumptions rather than post-shuttle silicon measurements.
+
+---
+
+## 8. Running Everything Yourself
 
 ```bash
-# 1. Complete frontend suite (flexasm/flexcheck + unit/diff + formal + mutation + Cocotb RTL & IHP SRAMs)
+# 1. Complete frontend suite (12 asm/WCET + 50-prog diff + 5 datapath + 4 formal + 12 mutants + 14x2 Cocotb)
 make -C tb all
 
-# 2. Verilator code coverage (line + toggle + branch)
+# 2. Verilator code coverage (14 tests in ~3 seconds)
 make -C tb coverage
 
-# 3. Post-layout gate-level verification (run automatically by GitHub Actions gds.yaml)
+# 3. Post-layout gate-level simulation (14 tests on final IHP 130nm netlist)
 GATES=yes PDK=ihp-sg13cmos5l PDK_ROOT=$PDK_ROOT make -C test
 ```

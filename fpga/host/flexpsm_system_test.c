@@ -115,6 +115,22 @@ static uint8_t sw_crc8(const uint8_t *buf, size_t n) {
     return c;
 }
 
+static uint16_t sw_can_crc15(const uint8_t *buf, size_t n) {
+    uint16_t crc = 0;
+    for (size_t i = 0; i < n; i++) {
+        for (int b = 7; b >= 0; b--) {
+            uint16_t fb = ((crc >> 14) & 1u) ^ ((buf[i] >> b) & 1u);
+            crc = (uint16_t)(((crc << 1) & 0x7FFFu) ^ (fb ? 0x4599u : 0u));
+        }
+    }
+    return crc;
+}
+
+static void fp_write_io(uint8_t port, uint8_t val) {
+    uint8_t tx[3] = { 0x60, port, val };
+    spi_xfer(tx, NULL, 3);
+}
+
 int main(int argc, char **argv) {
     int rounds = (argc > 1) ? atoi(argv[1]) : 200;
     int fd = open("/dev/mem", O_RDWR | O_SYNC);
@@ -240,8 +256,77 @@ int main(int argc, char **argv) {
         }
     }
     printf("[PASS] LUT4 + Custom 16b : 16/16 LUT4 truth-table + %d frames, 0 errors\n", rounds);
+
+    /* 6. CAN 2.0A 500 kbit/s (N=5 bit-stuffing + Hardware CRC-15 0x4599) */
+    reg[3] = CTRL_IDLE;
+    reg[6] = 0;
+    fp_load_imem(prog_can_500k, PROG_CAN_500K_LEN);
+    fp_ctrl(0x01);
+    for (int r = 0; r < rounds; r++) {
+        tx[0] = 4;
+        tx[1] = 0x00; tx[2] = 0xFF; /* force both 0-stuffing & 1-stuffing */
+        rng = rng * 1664525u + 1013904223u; tx[3] = (uint8_t)(rng >> 24);
+        rng = rng * 1664525u + 1013904223u; tx[4] = (uint8_t)(rng >> 24);
+        fp_push_q(0, tx, 5);
+        if (wait_q(1, 2) != 0) { fprintf(stderr, "FAIL: CAN timeout\n"); return 1; }
+        fp_pop_q(1, rx, 2);
+        uint16_t hw = ((uint16_t)rx[0] << 8) | rx[1];
+        uint16_t sw = sw_can_crc15(tx + 1, 4);
+        if (hw != sw) { fprintf(stderr, "FAIL: CAN CRC15 hw=%04X sw=%04X\n", hw, sw); return 1; }
+    }
+    printf("[PASS] CAN 2.0A 500 kbit : %d frames, %u stuffed P0 edges, 0 CRC-15 errors\n", rounds, reg[6]);
+
+    /* 7. WS2812 Addressable LED 800 kHz 1-Wire (DUAL_PWM) */
+    reg[3] = CTRL_IDLE;
+    reg[6] = 0;
+    fp_load_imem(prog_ws2812, PROG_WS2812_LEN);
+    fp_ctrl(0x01);
+    for (int r = 0; r < 24; r++) {
+        uint8_t b = (uint8_t)(0xA5u ^ (uint8_t)r);
+        fp_push_q(0, &b, 1);
+        if (wait_q(1, 1) != 0) { fprintf(stderr, "FAIL: WS2812 timeout\n"); return 1; }
+        fp_pop_q(1, rx, 1);
+        if (rx[0] != 0x01u) { fprintf(stderr, "FAIL: WS2812 ack=%02X\n", rx[0]); return 1; }
+    }
+    usleep(500);
+    if (reg[6] < 24u * 16u) { fprintf(stderr, "FAIL: WS2812 edges=%u\n", reg[6]); return 1; }
+    printf("[PASS] WS2812 800 kHz PWM: 24 LED bytes (192 bits), %u exact P0 edges\n", reg[6]);
+
+    /* 8. Negative Test: Runtime Missed-Deadline Enforcement (WAIT_T sticky M flag) */
+    reg[3] = CTRL_IDLE;
+    fp_load_imem(prog_deadline, PROG_DEADLINE_LEN);
+    fp_ctrl(0x01);
+    uint8_t dl_cmds[4] = { 0x00, 0x01, 0x00, 0x02 }; /* on-time, late, sticky, CLR_M */
+    uint8_t dl_res[4]  = { 0 };
+    for (int i = 0; i < 4; i++) {
+        fp_push_q(0, &dl_cmds[i], 1);
+        if (wait_q(1, 1) != 0) { fprintf(stderr, "FAIL: deadline timeout\n"); return 1; }
+        fp_pop_q(1, &dl_res[i], 1);
+    }
+    if ((dl_res[0] & 8u) != 0 || (dl_res[1] & 8u) == 0 || (dl_res[2] & 8u) == 0 || (dl_res[3] & 8u) != 0) {
+        fprintf(stderr, "FAIL: deadline sticky M sequence [%02X %02X %02X %02X]\n",
+                dl_res[0], dl_res[1], dl_res[2], dl_res[3]);
+        return 1;
+    }
+    printf("[PASS] Deadline Negative : on-time(M=0) -> late(M=1) -> sticky(M=1) -> CLR_M(M=0)\n");
+
+    /* 9. Corner-Case Test: DMEM Queue Overflow & Underflow Protection */
+    fp_ctrl(0x06); /* halt & soft-reset */
+    fp_ctrl(0x00);
+    fp_write_io(0xC2, 0x00); /* Q0 = 16-byte ring */
+    fp_write_io(0xC1, 0x00); /* reset Q0 ptrs */
+    uint8_t ov[20], ov_rx[16];
+    for (int i = 0; i < 20; i++) ov[i] = (uint8_t)(0x40 + i);
+    fp_push_q(0, ov, 20);
+    if (fp_qcount(0) != 16) { fprintf(stderr, "FAIL: Q0 overflow count=%u\n", fp_qcount(0)); return 1; }
+    fp_pop_q(0, ov_rx, 16);
+    if (memcmp(ov, ov_rx, 16) != 0) { fprintf(stderr, "FAIL: Q0 overflow corrupted data\n"); return 1; }
+    fp_pop_q(0, ov_rx, 2); /* pop from empty -> must stay 0 */
+    if (fp_qcount(0) != 0) { fprintf(stderr, "FAIL: Q0 underflow count=%u\n", fp_qcount(0)); return 1; }
+    printf("[PASS] Queue Safety Guard: 20->16B overflow preserved + empty underflow blocked\n");
+
     printf("==================================================================\n");
-    printf(" ALL STANDALONE ON-BOARD FPGA HARDWARE TESTS PASSED!\n");
+    printf(" ALL 9 STANDALONE ON-BOARD FPGA HARDWARE TESTS PASSED!\n");
     printf("==================================================================\n");
     return 0;
 }

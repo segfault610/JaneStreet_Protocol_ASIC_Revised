@@ -1,0 +1,30 @@
+; ============================================================================
+; FlexPSM Protocol Program 9: Full-Duplex SPI Slave (Mode 0, EXT_PIN_CLK)
+;   Clocked entirely by an external SPI Master on P2 (SCK)!
+;   MOSI = P0 (SH1 RX), MISO = P1 (SH0 TX), SCK = P2 (TM0 EXT_CLK)
+;   Replies 0xA5 on first byte, then (prev_rx ^ 0x5A) on each subsequent byte,
+;   while forwarding every received MOSI byte to Host RX Queue Q1.
+; ============================================================================
+.include "lib/wirefab.inc"
+.clock 60_000_000
+
+.fabric spi_slave {
+    shifter SH0 : mode=TX, pin=P1, timer=TM0, edge=FALL, order=MSB
+    shifter SH1 : mode=RX, pin=P0, timer=TM0, edge=RISE, order=MSB
+    timer   TM0 : mode=EXT_CLK, pin=P2, bits=8, trig=SH0_FLAG, reload=OFF
+}
+
+main:
+    CALL init_fabric
+    ; Pre-load initial MISO reply byte (0xA5): writing SH0 auto-arms TM0 & presents MSB!
+    LOAD r0, 0xA5
+    OUT  r0, 0x22                   ; SH0_DATA_LO = 0xA5 (auto-triggers TM0 EXT_CLK!)
+
+rx_loop:
+    @budget 48                      ; Easily keeps up with external SPI Master up to 3+ MHz
+    @rx_wait   SH1, r1              ; Wait for 8 external SCK edges -> read MOSI byte
+    @host_push Q_HOST_RX, r1        ; Forward received byte to Host via Q1
+    LOAD r2, r1
+    XOR  r2, 0x5A                   ; Compute next MISO reply = rx ^ 0x5A
+    OUT  r2, 0x22                   ; Load SH0 -> auto-arms TM0 & presents next MSB on MISO!
+    JUMP rx_loop

@@ -1,0 +1,14 @@
+[options]
+mode prove
+depth 12
+
+[engines]
+smtbmc z3
+
+[script]
+read -formal -sv flex_pkg.sv flex_timer.sv
+prep -top flex_timer
+
+[files]
+../../src/flex_pkg.sv
+../../src/flex_timer.sv

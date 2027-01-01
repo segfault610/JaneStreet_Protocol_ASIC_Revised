@@ -504,3 +504,231 @@ async def test_08_custom_lut4_and_proto(dut):
         for _ in range(8):
             c8 = ((c8 << 1) ^ 0x07) & 0xFF if (c8 & 0x80) else ((c8 << 1) & 0xFF)
     assert got == [hdr, pay, c8], f"Custom protocol mismatch: got {[hex(x) for x in got]}, exp {[hex(hdr), hex(pay), hex(c8)]}"
+
+
+@cocotb.test()
+async def test_09_spi_slave_ext_clk(dut):
+    """Device/Slave Mode: SPI Slave clocked externally on P2 (EXT_PIN_CLK) with full-duplex MISO reply."""
+    chip = await start_chip(dut)
+    # Idle external SPI Master Mode 0 lines (P2 SCK=0, P0 MOSI=0) BEFORE arming SPI Slave!
+    chip.uio_ext_drive |= (1 << 0) | (1 << 2)
+    chip.uio_ext_val &= ~((1 << 0) | (1 << 2))
+    words = load_program("spi_slave.fpsm")
+    await chip.load_imem(words)
+    await chip.set_ctrl(run=True)
+    await ClockCycles(dut.clk, 160)
+
+    # External SPI Master drives P0 (MOSI) and P2 (SCK), reads P1 (MISO)
+    async def ext_spi_xfer(tx_byte: int, half_cyc: int = 12) -> int:
+        chip.uio_ext_drive |= (1 << 0) | (1 << 2)
+        rx_byte = 0
+        for b in range(7, -1, -1):
+            if (tx_byte >> b) & 1:
+                chip.uio_ext_val |= (1 << 0)
+            else:
+                chip.uio_ext_val &= ~(1 << 0)
+            chip.uio_ext_val &= ~(1 << 2)  # SCK low
+            await ClockCycles(dut.clk, half_cyc)
+            pad = chip.update_wires()
+            rx_byte = ((rx_byte << 1) | ((pad >> 1) & 1)) & 0xFF
+            chip.uio_ext_val |= (1 << 2)   # SCK high (rising edge samples MOSI)
+            await ClockCycles(dut.clk, half_cyc)
+        chip.uio_ext_val &= ~(1 << 2)
+        await ClockCycles(dut.clk, 20)     # let PSM-16 push Q1 and preload next MISO
+        return rx_byte
+
+    sent = [0x11, 0x42, 0xC9]
+    miso_got = []
+    for b in sent:
+        miso_got.append(await ext_spi_xfer(b))
+
+    await chip.wait_q_count(1, len(sent), timeout_polls=80, wait_cycles=60)
+    q1_got = list(await chip.pop_q(1, len(sent)))
+    assert q1_got == sent, f"SPI Slave MOSI capture mismatch: got {[hex(x) for x in q1_got]}, exp {[hex(x) for x in sent]}"
+    exp_miso = [0xA5, 0x11 ^ 0x5A, 0x42 ^ 0x5A]
+    assert miso_got == exp_miso, f"SPI Slave MISO reply mismatch: got {[hex(x) for x in miso_got]}, exp {[hex(x) for x in exp_miso]}"
+
+
+@cocotb.test()
+async def test_10_can_20a_bitstuff_crc15(dut):
+    """Stretch Goal: CAN 2.0A 500 kbit/s N=5 both-polarity bit-stuffing + hardware CRC-15 (0x4599)."""
+    chip = await start_chip(dut)
+    words = load_program("can_node.fpsm")
+    await chip.load_imem(words)
+    await chip.set_ctrl(run=True)
+
+    # Payload includes 0x00 and 0xFF to exercise BOTH 5-zeros and 5-ones CAN bit-stuffing!
+    payload = bytes([0x00, 0xFF, 0x5A, 0xA5])
+    transitions = [0]
+
+    async def monitor_can():
+        prev = int(dut.uio_out.value) & 1
+        while True:
+            await RisingEdge(dut.clk)
+            cur = int(dut.uio_out.value) & 1
+            if cur != prev:
+                transitions[0] += 1
+            prev = cur
+
+    mon = cocotb.start_soon(monitor_can())
+    await chip.push_q(0, bytes([len(payload)]) + payload)
+    await chip.wait_q_count(1, 2, timeout_polls=300, wait_cycles=200)
+    crc_bytes = await chip.pop_q(1, 2)
+    # Wait for the final 2 double-buffered bytes to finish shifting out at 500 kbit/s (~960 cyc/byte)
+    await ClockCycles(dut.clk, 2400)
+    mon.cancel()
+
+    # Reference CAN CRC-15 (poly 0x4599, MSB-first, init 0, 15 bits)
+    crc = 0
+    for b in payload:
+        for i in range(7, -1, -1):
+            fb = ((crc >> 14) & 1) ^ ((b >> i) & 1)
+            crc = ((crc << 1) & 0x7FFF) ^ (0x4599 if fb else 0)
+    got_crc = (crc_bytes[0] << 8) | crc_bytes[1]
+    assert got_crc == crc, f"CAN CRC-15 mismatch: got {got_crc:#06x}, exp {crc:#06x}"
+    # 0x00 and 0xFF would have 0 internal edges without stuffing; stuffing guarantees extra edges!
+    assert transitions[0] >= 12, f"Expected active CAN bit-stuffed transitions on P0, saw {transitions[0]}"
+
+
+@cocotb.test()
+async def test_11_ws2812_led_pwm_timing(dut):
+    """Post-Tapeout 1-Wire Pulse Protocol: WS2812 800 kHz LED via DUAL_PWM, verifying every pulse width."""
+    chip = await start_chip(dut)
+    words = load_program("ws2812_tx.fpsm")
+    await chip.load_imem(words)
+    await chip.set_ctrl(run=True)
+    await ClockCycles(dut.clk, 120)
+
+    # Measure high pulse durations on P0 (uio_out[0]) while sending 0xA5 (1010_0101)
+    high_pulses = []
+
+    async def measure_pulses():
+        prev = 0
+        run_len = 0
+        while True:
+            await RisingEdge(dut.clk)
+            cur = int(dut.uio_out.value) & 1
+            if cur == 1:
+                run_len += 1
+            elif prev == 1:
+                high_pulses.append(run_len)
+                run_len = 0
+            prev = cur
+
+    mon = cocotb.start_soon(measure_pulses())
+    tx_byte = 0xA5  # bits MSB->LSB: 1, 0, 1, 0, 0, 1, 0, 1
+    await chip.push_q(0, bytes([tx_byte]))
+    await chip.wait_q_count(1, 1, timeout_polls=120, wait_cycles=100)
+    ack = await chip.pop_q(1, 1)
+    await ClockCycles(dut.clk, 40)
+    mon.cancel()
+
+    assert ack == b"\x01", f"Expected WS2812 ack 0x01, got {ack.hex()}"
+    assert len(high_pulses) == 8, f"Expected 8 WS2812 pulses, measured {len(high_pulses)}: {high_pulses}"
+    for i, width in enumerate(high_pulses):
+        bit = (tx_byte >> (7 - i)) & 1
+        exp_w = 48 if bit else 24
+        assert abs(width - exp_w) <= 1, f"WS2812 bit {i} (val={bit}) pulse={width} cyc, exp {exp_w} cyc"
+
+
+@cocotb.test()
+async def test_12_eth_rx_sfd_and_bad_crc(dut):
+    """Hardware MATCH_CONT SFD (0x55D5) RX + IEEE CRC-32 verification (both GOOD and CORRUPTED frames!)."""
+    chip = await start_chip(dut)
+    # Idle external RX_CLK (P1=0) and RX_DATA (P0=0) BEFORE arming MATCH_CONT/RX!
+    chip.uio_ext_drive |= (1 << 0) | (1 << 1)
+    chip.uio_ext_val &= ~((1 << 0) | (1 << 1))
+    words = load_program("eth_rx_sfd.fpsm")
+    await chip.load_imem(words)
+    await chip.set_ctrl(run=True)
+    await ClockCycles(dut.clk, 200)
+
+    async def send_sync_bytes(stream: bytes, half_cyc: int = 16):
+        chip.uio_ext_drive |= (1 << 0) | (1 << 1)
+        for byte in stream:
+            for b in range(7, -1, -1):
+                if (byte >> b) & 1:
+                    chip.uio_ext_val |= (1 << 0)
+                else:
+                    chip.uio_ext_val &= ~(1 << 0)
+                chip.uio_ext_val &= ~(1 << 1)  # RX_CLK low
+                await ClockCycles(dut.clk, half_cyc)
+                chip.uio_ext_val |= (1 << 1)   # RX_CLK rise (sampled by SH0 MATCH_CONT & SH1 RX)
+                await ClockCycles(dut.clk, half_cyc)
+        chip.uio_ext_val &= ~(1 << 1)
+        await ClockCycles(dut.clk, 40)
+
+    # Frame 1: Valid preamble + 0x55D5 SFD + 4-byte payload + valid IEEE CRC-32
+    p1 = b"FLEX"
+    fcs1 = (zlib.crc32(p1) & 0xFFFFFFFF).to_bytes(4, "little")
+    await send_sync_bytes(b"\xAA\x55\xD5" + p1 + fcs1)
+    await chip.wait_q_count(1, 5, timeout_polls=100, wait_cycles=80)
+    r1 = await chip.pop_q(1, 5)
+    assert r1[0] == 1 and r1[1:5] == p1, f"Valid SFD/CRC-32 frame failed: got {r1.hex()}"
+
+    # Frame 2 (Negative Error Injection!): Flip 1 bit in FCS -> ASIC MUST report crc_ok=0!
+    p2 = b"TEST"
+    bad_fcs = ((zlib.crc32(p2) ^ 0x00000001) & 0xFFFFFFFF).to_bytes(4, "little")
+    await send_sync_bytes(b"\x55\x55\xD5" + p2 + bad_fcs)
+    await chip.wait_q_count(1, 5, timeout_polls=100, wait_cycles=80)
+    r2 = await chip.pop_q(1, 5)
+    assert r2[0] == 0 and r2[1:5] == p2, f"Corrupted CRC-32 frame was NOT rejected: got {r2.hex()}"
+
+
+@cocotb.test()
+async def test_13_missed_deadline_negative(dut):
+    """Honest Timing-Overrun Negative Test: proves WAIT_T sticky MISSED (M) flag catches late loops & CLR_M clears."""
+    chip = await start_chip(dut)
+    words = load_program("deadline_check.fpsm")
+    await chip.load_imem(words)
+    await chip.set_ctrl(run=True)
+    await ClockCycles(dut.clk, 120)
+
+    # 1. Fast path (on time) -> M (bit 3) must be 0
+    await chip.push_q(0, b"\x00")
+    await chip.wait_q_count(1, 1, timeout_polls=80, wait_cycles=40)
+    f_ok = (await chip.pop_q(1, 1))[0]
+    assert (f_ok & 0x08) == 0, f"On-time path unexpectedly set MISSED flag: flags={f_ok:#x}"
+
+    # 2. Deliberately overloaded path (60 cyc > 40 cyc deadline) -> M MUST latch 1!
+    await chip.push_q(0, b"\x01")
+    await chip.wait_q_count(1, 1, timeout_polls=80, wait_cycles=40)
+    f_late = (await chip.pop_q(1, 1))[0]
+    assert (f_late & 0x08) != 0, f"Late path FAILED to set sticky MISSED flag: flags={f_late:#x}"
+
+    # 3. Another on-time path -> M MUST remain sticky 1 until explicit CLR_M!
+    await chip.push_q(0, b"\x00")
+    await chip.wait_q_count(1, 1, timeout_polls=80, wait_cycles=40)
+    f_sticky = (await chip.pop_q(1, 1))[0]
+    assert (f_sticky & 0x08) != 0, f"MISSED flag did not stay sticky: flags={f_sticky:#x}"
+
+    # 4. CLR_M command -> M clears cleanly back to 0!
+    await chip.push_q(0, b"\x02")
+    await chip.wait_q_count(1, 1, timeout_polls=80, wait_cycles=40)
+    f_clr = (await chip.pop_q(1, 1))[0]
+    assert (f_clr & 0x08) == 0, f"CLR_M failed to clear MISSED flag: flags={f_clr:#x}"
+
+
+@cocotb.test()
+async def test_14_queue_backpressure_and_overflow_guard(dut):
+    """Corner-Case Memory Safety: fills DMEM ring Q0 past capacity (256B), verifies zero corruption & safe empty pop."""
+    chip = await start_chip(dut)
+    # Keep core halted so we directly stress DMEM Queue Q0 (default 256 bytes) via Host SPI
+    # Configure Q0 to 16 bytes (size_code=0 -> 16B) via Host WRITE_IO (port 0xC2 = Q0_CFG)
+    await chip.write_io(0xC2, 0x00)
+    await chip.write_io(0xC1, 0x00)  # reset Q0 ptrs
+
+    # Push 20 bytes into a 16-byte ring: first 16 MUST be preserved intact, last 4 dropped cleanly!
+    data20 = bytes([(0x30 + i) for i in range(20)])
+    await chip.push_q(0, data20)
+    cnts = await chip.qcounts()
+    assert cnts[0] == 16, f"Q0 overflow guard failed: expected count 16, got {cnts[0]}"
+
+    # Pop 16 bytes -> MUST match first 16 bytes exactly (zero wrap-around overwrite!)
+    got16 = await chip.pop_q(0, 16)
+    assert got16 == data20[:16], f"Q0 data corrupted on overflow: got {got16.hex()}, exp {data20[:16].hex()}"
+
+    # Pop 2 more bytes from EMPTY queue -> count MUST stay 0 (no underflow wrap to 255!)
+    _ = await chip.pop_q(0, 2)
+    cnts2 = await chip.qcounts()
+    assert cnts2[0] == 0, f"Q0 underflow guard failed: expected count 0, got {cnts2[0]}"

@@ -51,9 +51,113 @@ jobs:
 
   viewer:
     needs: gds
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-24.04
     permissions:
+      contents: read
       pages: write
       id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: TinyTapeout/tt-gds-action/viewer@ttihp27a
+      - name: Download tt_submission artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: tt_submission
+          path: artifacts/tt_submission
+
+      - name: Download gds_render artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: gds_render
+          path: artifacts/gds_render
+
+      - name: Prepare GitHub Pages site with Camo-safe (<4.5 MB) 2D preview PNG
+        run: |
+          mkdir -p gh-pages
+          python3 -c "import PIL" 2>/dev/null || python3 -m pip install --quiet --break-system-packages pillow
+          GDS_FILE=$(find artifacts/tt_submission -type f -name '*.gds' | head -n 1)
+          OAS_FILE=$(find artifacts/tt_submission -type f -name '*.oas' | head -n 1)
+          PNG_FILE=$(find artifacts/gds_render -type f -name '*.png' | head -n 1)
+          INFO_FILE=$(find artifacts/tt_submission -type f -name 'info.json' | head -n 1 || true)
+          echo "Found GDS=$GDS_FILE OAS=$OAS_FILE PNG=$PNG_FILE"
+          cp "$GDS_FILE" gh-pages/tinytapeout.gds
+          cp "$OAS_FILE" gh-pages/tinytapeout.oas
+          cp "$PNG_FILE" gh-pages/gds_render_full.png
+
+          PNG_FILE="$PNG_FILE" python3 - <<'PY'
+          import os
+          from PIL import Image
+
+          Image.MAX_IMAGE_PIXELS = None
+          src = os.environ["PNG_FILE"]
+          dst = "gh-pages/gds_render.png"
+          limit = 4_500_000  # Keep safely under GitHub Camo's 5 MB proxy limit
+
+          im = Image.open(src)
+          print(f"Original gds_render.png: {im.size}, mode={im.mode}, bytes={os.path.getsize(src):,}")
+
+          if os.path.getsize(src) <= limit:
+              im.save(dst, format="PNG", optimize=True)
+          else:
+              rgb = im.convert("RGB")
+              for max_w in (3200, 2600, 2200, 1800, 1400):
+                  scale = min(1.0, max_w / rgb.width)
+                  new_size = (int(round(rgb.width * scale)), int(round(rgb.height * scale)))
+                  resized = rgb.resize(new_size, Image.Resampling.LANCZOS)
+                  quant = resized.quantize(colors=256, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE)
+                  quant.save(dst, format="PNG", optimize=True)
+                  sz = os.path.getsize(dst)
+                  print(f"  Trying {new_size[0]}x{new_size[1]} (PNG-8): {sz:,} bytes")
+                  if sz <= limit:
+                      break
+          print(f"Final gds_render.png: {os.path.getsize(dst):,} bytes")
+          PY
+
+          PDK="ihp-sg13cmos5l"
+          if [ -n "$INFO_FILE" ] && [ -f "$INFO_FILE" ]; then
+            PDK=$(python3 -c 'import json, sys; d=json.load(open(sys.argv[1])); print(d.get("pdk", "ihp-sg13cmos5l"))' "$INFO_FILE" 2>/dev/null || echo "ihp-sg13cmos5l")
+          fi
+          echo "PDK=$PDK" >> "$GITHUB_ENV"
+
+          cat > gh-pages/index.html <<EOF
+          <!DOCTYPE html>
+          <html lang="en">
+          <head>
+            <meta charset="UTF-8">
+            <meta http-equiv="X-UA-Compatible" content="IE=edge">
+            <meta name="viewport" content="width=device-width, initial-scale=1.0">
+            <title>Redirecting to 3D Viewer...</title>
+          </head>
+          <body>
+            <script>
+              location.href = "https://gds-viewer.tinytapeout.com/?pdk=${PDK}&model=" + encodeURIComponent(location.href + '/tinytapeout.oas');
+            </script>
+          </body>
+          </html>
+          EOF
+          ls -lh gh-pages/
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: gh-pages
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Display 3D & 2D preview in workflow summary
+        run: |
+          PAGE_URL="${{ steps.deployment.outputs.page_url }}"
+          PAGE_URL="${PAGE_URL%/}"
+          cat <<EOF >> "$GITHUB_STEP_SUMMARY"
+          # 3D Viewer
+          - [Open 3D viewer](https://gds-viewer.tinytapeout.com/?model=${PAGE_URL}/tinytapeout.oas&pdk=${PDK})
+          - [Open in Tiny Tapeout Explorer](https://gds-explorer.tinytapeout.com/viewer?file=${PAGE_URL}/tinytapeout.oas&pdk=${PDK})
+
+          # 2D Preview
+          ![2D GDS Preview](${PAGE_URL}/gds_render.png)
+
+          [Open full-resolution 17242x7106 2D render](${PAGE_URL}/gds_render_full.png)
+          EOF

@@ -296,12 +296,6 @@ module flex_shifter (
 
       // ---- RX Mode ----
       if (is_rx) begin
-        if (sel_load) begin
-          active_r <= 1'b1;
-          bit_cnt  <= 5'd0;
-          shiftreg <= 16'd0;
-        end
-
         if (sel_shift) begin
           rx_bit_sampled <= serial_in;
           if (sstart[1] && bit_cnt == 5'd0) begin
@@ -342,6 +336,14 @@ module flex_shifter (
           if (flag_r) err_r <= 1'b1;
           flag_r   <= 1'b1;
           active_r <= 1'b0;
+        end
+
+        // Apply sel_load AFTER sel_shift/sel_store so continuous back-to-back auto-reload
+        // captures the completed byte into shiftbuf AND cleanly resets bit_cnt/shiftreg for next byte!
+        if (sel_load) begin
+          active_r <= 1'b1;
+          bit_cnt  <= 5'd0;
+          shiftreg <= 16'd0;
         end
       end
 

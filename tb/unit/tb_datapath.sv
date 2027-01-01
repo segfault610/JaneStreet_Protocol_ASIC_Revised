@@ -207,6 +207,38 @@ module tb_datapath;
     end
     $display("  [OK] MATCH_CONT hardware 16-bit SFD pattern detection verified");
 
+    // ------------------------------------------------------------------
+    // Test 5: One-Rule Edge-Blanked Clock Recovery (RESYNC_EN=1, 1 edge/tick!)
+    //   Feed two back-to-back pin edges 2 cycles apart -> first snaps phase,
+    //   second MUST be blanked (ignored) until next sample rise!
+    // ------------------------------------------------------------------
+    wr_tm(4'h0, 8'h00); // stop
+    wr_tm(4'h1, 8'h00); // PINSEL=P0, TRIG=SW
+    wr_tm(4'h2, 8'd9);  // div=10 cycles per half-bit
+    wr_tm(4'h3, 8'hFF); // continuous
+    wr_tm(4'h4, 8'd0);
+    wr_tm(4'h5, 8'd0);
+    wr_tm(4'h0, 8'b0010_0001); // TMOD=1, RESYNC_EN=1
+    wr_tm(4'h7, 8'h01); // SW start
+    repeat (4) @(posedge clk);
+    // Fire edge #1 (should snap baud_cnt to 9 and blank further edges)
+    @(negedge clk); pin_rise[0] = 1'b1; @(posedge clk);
+    @(negedge clk); pin_rise[0] = 1'b0; @(posedge clk);
+    // 2 cycles later fire trap edge #2 (like a mid-bit Manchester edge - MUST be ignored!)
+    @(negedge clk); pin_rise[0] = 1'b1; @(posedge clk);
+    @(negedge clk); pin_rise[0] = 1'b0;
+    // Sample rise must occur exactly 10 cycles after edge #1 (offset 9 after trap edge #2, NOT 11!)
+    hi_cnt = 0;
+    for (k = 0; k < 12; k = k + 1) begin
+      @(posedge clk);
+      if (tm_sr && hi_cnt == 0) hi_cnt = k + 1;
+    end
+    if (hi_cnt != 9) begin
+      $display("FAIL: Edge-blanked resync sample timing wrong (got offset=%0d, exp 9)", hi_cnt);
+      $finish;
+    end
+    $display("  [OK] One-rule edge-blanked clock recovery verified (trap edge ignored cleanly)");
+
     $display("PASS: All datapath unit tests passed!");
     $finish;
   end
