@@ -38,16 +38,13 @@ mutate:
 	python3 unit/mutate.py
 
 system:
-	$(MAKE) -C ../test clean
-	$(MAKE) -C ../test
+	cd ../test && $(MAKE) clean && $(MAKE)
 
 macros:
-	$(MAKE) -C ../test clean
-	$(MAKE) -C ../test MACROS=1
+	cd ../test && $(MAKE) clean && $(MAKE) MACROS=1
 
 coverage: | $(BUILD)
-	$(MAKE) -C ../test clean
-	$(MAKE) -C ../test SIM=verilator EXTRA_ARGS="--coverage --Wno-fatal"
+	cd ../test && $(MAKE) clean && $(MAKE) SIM=verilator EXTRA_ARGS="--coverage --Wno-fatal"
 	@if [ -f ../test/coverage.dat ]; then verilator_coverage --write-info $(BUILD)/coverage.info ../test/coverage.dat && verilator_coverage --annotate $(BUILD)/cov_annotate ../test/coverage.dat && verilator_coverage --rank ../test/coverage.dat | head -n 30; fi
 
 $(BUILD):

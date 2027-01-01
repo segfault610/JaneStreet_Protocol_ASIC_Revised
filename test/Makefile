@@ -6,8 +6,8 @@
 SIM ?= icarus
 FST ?= -fst
 TOPLEVEL_LANG ?= verilog
-SRC_DIR = $(PWD)/../src
-SRAM_MODEL_DIR = $(PWD)/sram_model
+SRC_DIR = $(CURDIR)/../src
+SRAM_MODEL_DIR = $(CURDIR)/sram_model
 
 PROJECT_SOURCES = \
 	flex_pkg.sv \
@@ -53,12 +53,12 @@ VERILOG_SOURCES += $(wildcard $(PDK_LIBS_REF)/$(PDK_CELL_PREFIX)_stdcell/verilog
 VERILOG_SOURCES += $(PDK_LIBS_REF)/$(PDK_CELL_PREFIX)_stdcell/verilog/$(PDK_CELL_PREFIX)_stdcell.v
 VERILOG_SOURCES += $(SRAM_MODEL_DIR)/RM_IHPSG13_1P_core_behavioral_bm_bist.v
 VERILOG_SOURCES += $(SRAM_MODEL_DIR)/RM_IHPSG13_1P_1024x16_c2_bm_bist.v
-VERILOG_SOURCES += $(PWD)/gate_level_netlist.v
+VERILOG_SOURCES += $(CURDIR)/gate_level_netlist.v
 
 endif
 
 COMPILE_ARGS    += -I$(SRC_DIR)
-VERILOG_SOURCES += $(PWD)/tb.v
+VERILOG_SOURCES += $(CURDIR)/tb.v
 TOPLEVEL         = tb
 COCOTB_TEST_MODULES = test
 
