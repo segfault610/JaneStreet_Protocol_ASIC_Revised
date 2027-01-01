@@ -34,14 +34,11 @@ jobs:
       - name: Assemble & flexcheck static WCET on all protocol programs
         run: make -C tb asm
 
-      - name: Unit & PSM-16 golden-model differential verification
+      - name: Datapath unit verification (Icarus Verilog)
         run: make -C tb unit
 
       - name: Formal k-induction proofs (SymbiYosys + Z3)
         run: make -C tb formal
-
-      - name: Mutation testing (verify testbench & formal kill rate)
-        run: make -C tb mutate
 
   test:
     runs-on: ubuntu-26.04

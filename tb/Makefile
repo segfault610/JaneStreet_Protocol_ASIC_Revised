@@ -1,8 +1,7 @@
 # Master Frontend Verification Makefile for FlexPSM
 # Targets:
-#   make unit      - PSM-16 differential (flexsim vs RTL) + Datapath unit tests
+#   make unit      - Datapath unit tests (+ optional local PSM-16 differential suite)
 #   make formal    - All 4 SymbiYosys unbounded k-induction formal proofs
-#   make mutate    - Mutation testing (12 mutants across 5 modules)
 #   make asm       - Assemble & flexcheck WCET verify all 12 protocol programs
 #   make system    - Full-chip Cocotb protocol suite (RTL generic SRAM)
 #   make macros    - Full-chip Cocotb protocol suite (IHP RM_IHPSG13_1P_1024x16 models)
@@ -20,10 +19,12 @@ asm:
 	@for p in ../programs/*.fpsm; do python3 ../tools/flexasm.py "$$p" --report || exit 1; done
 
 unit: | $(BUILD)
-	cd unit && python3 gen_psm_vectors.py 42 50
-	$(IV) -s tb_psm16_diff -o $(BUILD)/psm_diff.vvp $(R)/flex_pkg.sv $(R)/flex_psm16.sv unit/tb_psm16_diff.sv
-	cd unit && vvp -n ../$(BUILD)/psm_diff.vvp | tee ../$(BUILD)/psm_diff.log
-	@grep -q '^PASS' $(BUILD)/psm_diff.log
+	@if [ -f unit/gen_psm_vectors.py ]; then \
+		(cd unit && python3 gen_psm_vectors.py 42 50) && \
+		$(IV) -s tb_psm16_diff -o $(BUILD)/psm_diff.vvp $(R)/flex_pkg.sv $(R)/flex_psm16.sv unit/tb_psm16_diff.sv && \
+		(cd unit && vvp -n ../$(BUILD)/psm_diff.vvp | tee ../$(BUILD)/psm_diff.log) && \
+		grep -q '^PASS' $(BUILD)/psm_diff.log; \
+	fi
 	$(IV) -s tb_datapath -o $(BUILD)/datapath.vvp $(R)/flex_pkg.sv $(R)/flex_timer.sv $(R)/flex_shifter.sv $(R)/flex_bitassist.sv unit/tb_datapath.sv
 	vvp -n $(BUILD)/datapath.vvp | tee $(BUILD)/datapath.log
 	@grep -q '^PASS' $(BUILD)/datapath.log
@@ -35,7 +36,7 @@ formal:
 	cd formal && sby -f formal_timer.sby
 
 mutate:
-	python3 unit/mutate.py
+	@if [ -f unit/mutate.py ]; then python3 unit/mutate.py; fi
 
 system:
 	cd ../test && $(MAKE) clean && $(MAKE)

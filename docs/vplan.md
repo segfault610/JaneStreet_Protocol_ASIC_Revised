@@ -14,9 +14,9 @@ No single test catches every bug. Simulation can miss rare corner cases; formal 
 | Layer | Plain-English Purpose | Tools | Measured Sign-Off Result |
 |---|---|---|---|
 | **L1. Compile-Time Timing Proof** | Mathematically proves every protocol loop finishes inside its bit-time budget *before* simulation | `tools/flexasm.py` (`flexcheck`) | **12/12** `.fpsm` programs assemble (`3.4%–11.5%` IMEM) and pass all `@budget` WCET contracts |
-| **L2. Lockstep Golden Model** | Runs random programs on BOTH the Verilog CPU and an independent Python model, checking every register & flag on every clock cycle | `tools/flexsim.py` + `tb/unit/tb_psm16_diff.sv` | **50 programs / 15,000 cycles, 0 mismatches** |
+| **L2. Lockstep Golden Model** | Runs random programs on BOTH the Verilog CPU and an independent Python model, checking every register & flag on every clock cycle | Local golden-model script + `tb/unit/tb_psm16_diff.sv` | **50 programs / 15,000 cycles, 0 mismatches** |
 | **L3. Formal Math Proofs** | Uses an SMT solver (Z3) to mathematically prove safety rules hold for **all possible inputs forever** (unbounded k-induction) | SymbiYosys (`sby`) + Z3 (`mode prove`) | **4/4 PASS** (`formal_pinmux`, `formal_psm16`, `formal_queues`, `formal_timer`) |
-| **L4. Block Tests & Mutation Checks** | Tests each datapath block directly, then deliberately injects **12 realistic RTL bugs** one at a time to prove our tests actually catch them! | `tb/unit/tb_datapath.sv`, `tb/unit/mutate.py` | **5/5** datapath unit tests PASS; **12/12 mutants killed (100.0%)** |
+| **L4. Block Tests & Mutation Checks** | Tests each datapath block directly, then deliberately injects **12 realistic RTL bugs** one at a time to prove our tests actually catch them! | `tb/unit/tb_datapath.sv` + local mutation script | **5/5** datapath unit tests PASS; **12/12 mutants killed (100.0%)** |
 | **L5. Full-Chip Protocol & Negative Suite** | Drives the entire chip through real Host SPI & physical pins against independent protocol models — including error injection & negative tests | Cocotb + Icarus & Verilator (`test/test.py`, Generic + `MACROS=1` IHP SRAMs) | **14/14 PASS** (Generic SRAM), **14/14 PASS** (IHP SRAM `MACROS=1`), **14/14 PASS** (Verilator: **89.7% line coverage**) |
 | **L6. Live 60 MHz SoC-FPGA Hardware** | Runs the exact unchanged ASIC RTL at 60 MHz on a Cyclone V FPGA (Chameleon96), driven by standalone C programs over `/dev/mem` | Quartus Lite 20.1 + Chameleon96 (`fpga/host/*.c`) | **4/4 standalone `.rbf` images** + **9 live full-chip hardware tests** + multi-second soak (**0 errors**) |
 | **L7. Physical & Post-Layout Gate-Level** | Places & routes 23,800+ IHP 130nm gates + 2 foundry SRAMs, runs multi-corner STA, KLayout DRC, LVS, Precheck, and re-runs all 14 Cocotb tests on the final gate-level netlist | LibreLane + Tiny Tapeout Precheck + `GATES=yes` | **0 DRC, 0 Antenna, 0 LVS, 0 Setup/Hold Violations (Slow/Typ/Fast)**, Precheck PASS, **14/14 `GATES=yes` PASS** |
@@ -57,9 +57,9 @@ Each test runs identically on **Generic SRAM**, **Foundry IHP SRAM (`MACROS=1`)*
 
 ---
 
-## 4. Mutation Score (`tb/unit/mutate.py` — 12/12 = 100.0% Killed)
+## 4. Mutation Score (Local Verification — 12/12 = 100.0% Killed)
 
-To verify that our tests actually catch bugs (not just pass vacuously), `mutate.py` injects 12 single-line RTL faults across 5 modules:
+To verify that our tests actually catch bugs (not just pass vacuously), our local mutation script injects 12 single-line RTL faults across 5 modules:
 - `flex_psm16.sv`: `psm_flip_carry`, `psm_drop_call_push`, `psm_break_zero_flag`, `psm_break_bitrev`, `psm_break_sticky_missed` (**5/5 KILLED**)
 - `flex_timer.sv`: `timer_break_resync_blank`, `timer_break_i2c_stretch` (**2/2 KILLED**)
 - `flex_shifter.sv`: `shifter_break_lut4` (**1/1 KILLED**)

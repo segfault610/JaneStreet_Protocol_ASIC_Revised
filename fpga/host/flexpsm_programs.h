@@ -1,4 +1,4 @@
-/* Auto-generated assembled PSM-16 firmware images for standalone Chameleon96 C tests. */
+/* Assembled PSM-16 firmware images for standalone Chameleon96 C tests. */
 #pragma once
 #include <stdint.h>
 
