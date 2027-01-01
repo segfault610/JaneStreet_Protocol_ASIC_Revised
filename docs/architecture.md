@@ -56,19 +56,20 @@ flowchart TB
 
 ## 2. Block-by-Block Plain-English Guide
 
-Every hardware block lives in its own single, readable SystemVerilog file under `src/`:
+Every hardware block lives in a focused, easy-to-read SystemVerilog module under `src/` (18 modular `.sv` files + `sram_bb.v`):
 
-| Block | File | Lines | What It Does (Plain English) | Why We Built It This Way |
-|---|---|---:|---|---|
-| **Top-Level Wiring** | `src/tt_um_segfault610_flexpsm.sv` | 457 | Connects all blocks, the 256-port I/O mux, system scratch/GPIO/timer regs, and chip pads | Keeps every module decoupled and independently testable |
-| **PSM-16 Control Core** | `src/flex_psm16.sv` | 529 | Tiny 8-bit processor: 8 registers, 10-bit PC, 8-deep call stack, folded ALU, `WAIT`/`WAIT_T` | Strictly 2 cycles/instruction (no pipeline hazards!) enables compile-time WCET proofs (`@budget`) and registered `ir_reg` pre-fetch hides the 7.5 ns SRAM read delay |
-| **Dual-Mode Timers (×4)** | `src/flex_timer.sv` | 463 | Generates exact baud clocks (`60 Hz`–`15 MHz`), `EXT_CLK` slave clocking, `PWM` pulses (WS2812), `DEADLINE_16`, `CHAIN` (`CS_n`), I²C stretch, and 1-rule edge-blanked clock recovery | One compact timer design replaces separate UART/SPI/I²C/PWM/watchdog timers |
-| **Polymorphic Shifters (×4)** | `src/flex_shifter.sv` | 363 | Shifts 8- or 16-bit data in/out with auto Start/Stop/ACK bits; morphs into continuous 16-bit `MATCH_CONT` pattern matcher or 4-input `LUT4` combinational gate | Reuses the exact same 16 flip-flops for TX, RX, SFD sync detection, or custom glue logic |
-| **Shared Bit-Assist** | `src/flex_bitassist.sv` | 491 | Parameterized 1–32-bit CRC engine (4 bits/cycle = 1 byte every 2 cycles), CAN/USB bit-stuffing, NRZI, 10BASE-T Manchester, and USB differential SE0 | High-speed bit-level math that would be too slow in software, parameterized so new protocols need zero new hardware |
-| **DMEM Ring Queues** | `src/flex_dmem_queues.sv` | 236 | Slices 1 single-port 2 KB SRAM into 8 configurable FIFO rings (`Q0..Q7`, 16B–2048B) with overflow/underflow guards | Because PSM-16 accesses DMEM at most once every 2 cycles, Host SPI gets a guaranteed slot within ≤ 1 cycle without ever stalling protocol timing |
-| **Output-Centric Pin Matrix** | `src/flex_pinmux.sv` | 217 | Each output pin picks 1 owner (`GPIO`, `SH0..3`, `TM0..3`, `ASSIST_P/N`, `LUT0..3`, `HIZ`) + open-drain & invert; 2-FF input synchronizers + edge detectors | Eliminates bidirectional crossbar conflicts and makes open-drain safety mathematically provable by construction |
-| **Host SPI Target** | `src/flex_host_spi.sv` | 390 | Mode 0 SPI slave (up to 15 MHz) for loading programs, pushing/popping queues live, peeking/poking registers, and receiving `host_irq` | Standard 4-wire interface usable by any MCU, Raspberry Pi, or SoC-FPGA HPS |
-| **SRAM Wrapper** | `src/flex_sram.sv` | 128 | Selects generic behavioral SRAM (fast RTL sim / FPGA M10K) or foundry `RM_IHPSG13_1P_1024x16_c2_bm_bist` (ASIC layout & `MACROS=1` sim) | Lets the exact same RTL run on Icarus, Verilator, Chameleon96 Cyclone V, and IHP 130nm silicon |
+| Subsystem / Block | Module Files | What It Does (Plain English) | Why We Built It This Way |
+|---|---|---|---|
+| **Top-Level Shell & Sys Regs** | `tt_um_segfault610_flexpsm.sv`, `flex_sys_regs.sv` | Connects Control/Memory Plane, WireFabric Subsystem, 256-port I/O mux, global timer, GPIO/scratch/IRQ regs, and chip pads | Keeps top-level wiring minimal (~270 lines) and preserves exact SRAM macro paths |
+| **PSM-16 Control Core** | `flex_psm16.sv`, `flex_psm16_decode.sv`, `flex_psm16_alu.sv` | Tiny 8-bit processor: clean combinational decoder, folded 3-group ALU, 8 regs, 10-bit PC, 8-deep call stack, `WAIT`/`WAIT_T` | Strictly 2 cycles/instruction (no pipeline hazards!) enables compile-time WCET proofs (`@budget`) and registered `ir_reg` pre-fetch hides the 7.5 ns SRAM read delay |
+| **WireFabric Subsystem** | `flex_wirefab_subsys.sv` | Encapsulates Plane 2 (`4×` Timers + `4×` Shifters + Bit-Assist + Pin Matrix) with its own local I/O decode | Independently testable as a standalone subsystem (`tb/subsystems/tb_wirefab_subsys.sv`) |
+| **Dual-Mode Timers (×4)** | `flex_timer.sv`, `flex_timer_trig.sv` | Pin/edge/trigger/prescaler/fractional helper + 4-mode timer FSM (`DUAL_BAUD_BIT`/`EXT_CLK`, `DUAL_PWM`, `DEADLINE_16`, `CHAIN`, I²C stretch, 1-rule resync) | One compact modular timer replaces separate UART/SPI/I²C/PWM/watchdog timers |
+| **Polymorphic Shifters (×4)** | `flex_shifter.sv`, `flex_shifter_lut4.sv` | Double-buffered 8/16-bit TX/RX shifter + combinational `LUT4` / 16-bit masked `MATCH_CONT` helper | Reuses the exact same 16 flip-flops for TX, RX, SFD sync detection, or custom glue logic |
+| **Shared Bit-Assist** | `flex_bitassist.sv`, `flex_crc_engine.sv`, `flex_line_codec.sv` | Thin register shell combining the 1–32-bit CRC engine (4 bits/cycle) and wire-speed CAN/USB bit-stuffer + NRZI/Manchester/SE0 line codec | Cleanly separates CRC math from line coding so each block is easy to inspect and test |
+| **DMEM Ring Queues** | `flex_dmem_queues.sv` | Slices 1 single-port 2 KB SRAM into 8 configurable FIFO rings (`Q0..Q7`, 16B–2048B) with overflow/underflow guards | Because PSM-16 accesses DMEM at most once every 2 cycles, Host SPI gets a guaranteed slot within ≤ 1 cycle without ever stalling protocol timing |
+| **Output-Centric Pin Matrix** | `flex_pinmux.sv` | Each output pin picks 1 owner (`GPIO`, `SH0..3`, `TM0..3`, `ASSIST_P/N`, `LUT0..3`, `HIZ`) + open-drain & invert; 2-FF input synchronizers + edge detectors | Eliminates bidirectional crossbar conflicts and makes open-drain safety mathematically provable by construction |
+| **Host SPI Target** | `flex_host_spi.sv` | Mode 0 SPI slave (up to 15 MHz) for loading programs, pushing/popping queues live, peeking/poking registers, and receiving `host_irq` | Standard 4-wire interface usable by any MCU, Raspberry Pi, or SoC-FPGA HPS |
+| **SRAM Wrapper & Package** | `flex_sram.sv`, `flex_pkg.sv`, `sram_bb.v` | Shared ISA/register constants + generic behavioral SRAM (RTL/FPGA M10K) vs foundry `RM_IHPSG13_1P_1024x16_c2_bm_bist` | Lets the exact same RTL run on Icarus, Verilator, Chameleon96 Cyclone V, and IHP 130nm silicon |
 
 ---
 

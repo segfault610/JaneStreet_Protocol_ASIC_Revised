@@ -27,15 +27,18 @@ jobs:
 
       - name: Verilator strict lint (-Wall, Generic & IHP Blackbox)
         run: |
-          RTL="src/flex_pkg.sv src/flex_sram.sv src/flex_psm16.sv src/flex_timer.sv src/flex_shifter.sv src/flex_bitassist.sv src/flex_dmem_queues.sv src/flex_pinmux.sv src/flex_host_spi.sv src/tt_um_segfault610_flexpsm.sv"
+          RTL="src/flex_pkg.sv src/flex_sram.sv src/flex_psm16_decode.sv src/flex_psm16_alu.sv src/flex_psm16.sv src/flex_timer_trig.sv src/flex_timer.sv src/flex_shifter_lut4.sv src/flex_shifter.sv src/flex_crc_engine.sv src/flex_line_codec.sv src/flex_bitassist.sv src/flex_dmem_queues.sv src/flex_pinmux.sv src/flex_sys_regs.sv src/flex_wirefab_subsys.sv src/flex_host_spi.sv src/tt_um_segfault610_flexpsm.sv"
           verilator --lint-only -Wall -DFLEX_GENERIC_SRAM --top-module tt_um_segfault610_flexpsm $RTL
           verilator --lint-only -Wall --top-module tt_um_segfault610_flexpsm src/sram_bb.v $RTL
 
       - name: Assemble & flexcheck static WCET on all protocol programs
         run: make -C tb asm
 
-      - name: Datapath unit verification (Icarus Verilog)
+      - name: Per-block unit testbenches (Icarus Verilog)
         run: make -C tb unit
+
+      - name: Per-subsystem integration testbenches (Icarus Verilog)
+        run: make -C tb subsys
 
       - name: Formal k-induction proofs (SymbiYosys + Z3)
         run: make -C tb formal

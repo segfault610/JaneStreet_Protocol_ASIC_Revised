@@ -8,9 +8,11 @@ set_module_property EDITABLE false
 
 add_fileset QUARTUS_SYNTH QUARTUS_SYNTH "" ""
 set_fileset_property QUARTUS_SYNTH TOP_LEVEL flexpsm_harness
-foreach f {flex_pkg flex_sram flex_psm16 flex_timer flex_shifter flex_bitassist
-           flex_dmem_queues flex_pinmux flex_host_spi tt_um_segfault610_flexpsm
-           flexpsm_harness} {
+foreach f {flex_pkg flex_sram flex_psm16_decode flex_psm16_alu flex_psm16
+           flex_timer_trig flex_timer flex_shifter_lut4 flex_shifter
+           flex_crc_engine flex_line_codec flex_bitassist flex_dmem_queues
+           flex_pinmux flex_sys_regs flex_wirefab_subsys flex_host_spi
+           tt_um_segfault610_flexpsm flexpsm_harness} {
     add_fileset_file $f.sv SYSTEM_VERILOG PATH ../../rtl/$f.sv
 }
 add_fileset_file flexpsm_harness.sdc SDC PATH ../../rtl/flexpsm_harness.sdc

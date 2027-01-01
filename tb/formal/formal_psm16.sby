@@ -6,10 +6,11 @@ depth 16
 smtbmc z3
 
 [script]
-read -formal -sv flex_pkg.sv
-read -formal -sv flex_psm16.sv
+read -formal -sv flex_pkg.sv flex_psm16_decode.sv flex_psm16_alu.sv flex_psm16.sv
 prep -top flex_psm16
 
 [files]
 ../../src/flex_pkg.sv
+../../src/flex_psm16_decode.sv
+../../src/flex_psm16_alu.sv
 ../../src/flex_psm16.sv

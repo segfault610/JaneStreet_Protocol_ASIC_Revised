@@ -35,15 +35,15 @@ fi
 case "$TARGET" in
     psm16_core)
         TOP="psm16_core_harness"
-        SV_FILES="flex_pkg flex_sram flex_psm16 psm16_core_harness"
+        SV_FILES="flex_pkg flex_sram flex_psm16_decode flex_psm16_alu flex_psm16 psm16_core_harness"
         ;;
     bitassist_crc)
         TOP="bitassist_harness"
-        SV_FILES="flex_pkg flex_bitassist bitassist_harness"
+        SV_FILES="flex_pkg flex_crc_engine flex_line_codec flex_bitassist bitassist_harness"
         ;;
     wirefab_shifter_timer)
         TOP="wirefab_harness"
-        SV_FILES="flex_pkg flex_timer flex_shifter flex_pinmux wirefab_harness"
+        SV_FILES="flex_pkg flex_timer_trig flex_timer flex_shifter_lut4 flex_shifter flex_pinmux wirefab_harness"
         ;;
     *)
         echo "Unknown target: $TARGET"; exit 1 ;;
