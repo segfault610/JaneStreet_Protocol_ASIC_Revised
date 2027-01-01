@@ -51,9 +51,9 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install iverilog & verilator
+      - name: Install iverilog
         shell: bash
-        run: sudo apt-get update && sudo apt-get install -y iverilog verilator
+        run: sudo apt-get update && sudo apt-get install -y iverilog
 
       - name: Setup python
         uses: actions/setup-python@v7
@@ -78,8 +78,45 @@ jobs:
           make MACROS=1
           python -m cocotb_tools.check_results results.xml
 
+      - name: Test Summary
+        uses: test-summary/action@v2.6
+        with:
+          paths: "test/results.xml"
+        if: always()
+
+      - name: Upload waveform and test results
+        if: success() || failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results
+          path: |
+            test/tb.fst
+            test/results.xml
+            test/output/*
+
+  verilator-coverage:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Setup OSS CAD Suite (Verilator >= 5.036)
+        uses: YosysHQ/setup-oss-cad-suite@v3
+
+      - name: Setup python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Install Python packages
+        shell: bash
+        run: pip install -r test/requirements.txt
+
       - name: Run 14 full-chip Cocotb tests on Verilator + Coverage Report
         run: |
+          verilator --version
           make -C tb coverage
           python3 - <<'PY'
           import os
@@ -123,19 +160,11 @@ jobs:
                   out.write(summary + "\n")
           PY
 
-      - name: Test Summary
-        uses: test-summary/action@v2.6
-        with:
-          paths: "test/results.xml"
-        if: always()
-
-      - name: Upload waveform, coverage, and test results
+      - name: Upload Verilator coverage artifact
         if: success() || failure()
         uses: actions/upload-artifact@v7
         with:
-          name: test-results
+          name: verilator-coverage
           path: |
-            test/tb.fst
-            test/results.xml
             tb/build/coverage.info
-            test/output/*
+            test/results.xml
