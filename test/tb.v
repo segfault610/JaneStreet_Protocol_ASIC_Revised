@@ -4,7 +4,8 @@
 /* Tiny Tapeout Cocotb testbench wrapper for FlexPSM (RTL + Gate-Level compatible). */
 module tb ();
 
-`ifdef WAVES
+`ifndef VERILATOR
+  // Dump signals to an FST waveform file (standard Tiny Tapeout template behavior for Icarus/GL)
   initial begin
     $dumpfile("tb.fst");
     $dumpvars(0, tb);
