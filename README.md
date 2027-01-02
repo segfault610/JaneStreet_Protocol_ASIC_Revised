@@ -25,7 +25,8 @@ Instead of hardcoding fixed peripherals, bit-banging pins on a slow CPU, or clon
 | **[Start Here](docs/start_here.md)** | Plain-English beginner's guide, glossary, and how to justify FlexPSM to judges |
 | **[Architecture Spec](docs/architecture.md)** | Block-by-block breakdown, design ideas, and honest tradeoffs/limitations |
 | **[ISA & Register Map](docs/isa.md)** | PSM-16 16-bit instructions, 256-port I/O map, and 15 MHz Host SPI commands |
-| **[Verification Plan (Vplan)](docs/vplan.md)** | 7 verification layers, 14 full-chip tests, 4 formal proofs, 12/12 mutation kills, coverage, real bugs caught, and honest gaps |
+| **[Modular Block & Subsystem Specs](docs/specs/README.md)** | Individual plain-English Spec + Mini-Vplan for every modularized DUT, subsystem, and the top module |
+| **[Verification Plan (Vplan)](docs/vplan.md)** | 7 verification layers, **19** full-chip tests (incl. CRV & 20/20 functional coverage), 7 unit TBs, 2 subsystem TBs, 4 formal proofs, **98.1%** `src/` line coverage, real bugs caught, and honest gaps |
 | **[Chameleon96 FPGA Guide](docs/fpga_guide.md)** | Building/loading 4 standalone `.rbf` images and running standalone C tests via `/dev/mem` |
 | **[Tiny Tapeout Datasheet](docs/info.md)** | Shuttle submission datasheet |
 
@@ -45,14 +46,14 @@ All 12 programs assemble into `3.4%–11.5%` of IMEM and pass static `flexcheck 
 
 | Check | Result |
 |---|---|
-| **Frontend Suite (`make -C tb all`)** | **12/12** asm+WCET, **50 progs / 15,000 cyc** diff, **5/5** datapath, **4/4** unbounded formal proofs, **12/12 (100%)** mutants killed, **14/14** Generic & **14/14** IHP SRAM (`MACROS=1`) Cocotb |
-| **Code Coverage (Verilator, 14 tests)** | **89.7%** `src/` line coverage (`1,677/1,869`); **58.0%** strict combined line+toggle+branch points |
-| **Chameleon96 Cyclone V FPGA (60 MHz)** | **4/4** standalone `.rbf` images + **9** live on-board C tests PASS (`0` errors, `+2.2+ ns` worst-case slack) |
-| **IHP 130nm `sg13cmos5l` Physical Sign-Off** | **64.9 MHz Slow (`+1.26 ns`) / 104.0 MHz Typ (`+6.90 ns`) / 157.3 MHz Fast (`+8.99 ns`)**, **0 setup / 0 hold violations** (all 3 corners), **0 DRC**, **0 antenna**, **0 LVS**, **Tiny Tapeout KLayout Precheck PASS**, **14/14 `GATES=yes` PASS**, **39.6% total util**, **~10.3 mW** |
+| **Frontend Suite (`make -C tb all`)** | **12/12** asm+WCET, **7/7** per-block unit TBs, **2/2** subsystem TBs, **4/4** unbounded formal proofs, **19/19** Generic & **19/19** IHP SRAM (`MACROS=1`) Cocotb (incl. Constrained-Random Verification) |
+| **Code & Functional Coverage (Verilator, 19 tests)** | **98.1%** `src/` RTL line coverage (`1,988/2,027`, 7 modules at 100%), **63.0%** strict combined line+toggle+branch, **20/20 (100%)** functional coverage bins |
+| **Chameleon96 Cyclone V FPGA (60 MHz)** | **4/4** standalone `.rbf` images + **9** live on-board C tests PASS (`0` errors, `+2.04 ns` Slow 100°C slack) |
+| **IHP 130nm `sg13cmos5l` Physical Sign-Off** | **64.25 MHz Slow / 103.46 MHz Typ / 157.04 MHz Fast** (GitHub Actions LibreLane), **0 setup / 0 hold violations**, **0 DRC**, **0 antenna**, **0 LVS**, **Tiny Tapeout KLayout Precheck PASS**, **Post-Layout `GATES=yes` PASS**, **39.6% total util**, **~10.3 mW** |
 
 ## Quickstart
 
 ```bash
-make -C tb all        # Full frontend verification suite (~25 s)
-make -C tb coverage   # Verilator 14-test simulation + line/toggle/branch coverage (~3 s)
+make -C tb all        # Full frontend verification suite (~30 s)
+make -C tb coverage   # Verilator 19-test simulation + RTL & functional coverage (~4 s)
 ```

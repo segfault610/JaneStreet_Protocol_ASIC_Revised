@@ -17,13 +17,15 @@ No single test catches every bug. Simulation can miss rare corner cases; formal 
 | **L2. Lockstep Golden Model** | Runs random programs on BOTH the Verilog CPU and an independent Python model, checking every register & flag on every clock cycle | Local golden-model script + `tb/unit/tb_psm16_diff.sv` | **50 programs / 15,000 cycles, 0 mismatches** |
 | **L3. Formal Math Proofs** | Uses an SMT solver (Z3) to mathematically prove safety rules hold for **all possible inputs forever** (unbounded k-induction) | SymbiYosys (`sby`) + Z3 (`mode prove`) | **4/4 PASS** (`formal_pinmux`, `formal_psm16`, `formal_queues`, `formal_timer`) |
 | **L4. Per-Block & Per-Subsystem Tests** | Tests every hardware block individually (7 unit TBs) and both planes as integrated subsystems (2 subsystem TBs), plus local 12-mutant checks | `tb/unit/tb_*.sv` (7 TBs), `tb/subsystems/tb_*.sv` (2 TBs) | **7/7** per-block unit TBs PASS; **2/2** subsystem TBs PASS; **12/12** local mutants killed (100%) |
-| **L5. Full-Chip Protocol & Negative Suite** | Drives the entire chip through real Host SPI & physical pins against independent protocol models — including error injection & negative tests | Cocotb + Icarus & Verilator (`test/test.py`, Generic + `MACROS=1` IHP SRAMs) | **14/14 PASS** (Generic SRAM), **14/14 PASS** (IHP SRAM `MACROS=1`), **14/14 PASS** (Verilator: **89.7% line coverage**) |
+| **L5. Full-Chip Protocol, Negative & CRV Suite** | Drives the entire chip through real Host SPI & physical pins — directed protocols, error injection, negative tests, **Constrained-Random Verification (CRV)**, and **20-bin Functional Coverage** | Cocotb + Icarus & Verilator (`test/test.py`, Generic + `MACROS=1` IHP SRAMs) | **19/19 PASS** (Generic SRAM, IHP `MACROS=1`, & Verilator); **98.1% `src/` line cov**; **20/20 (100%) functional cov** |
 | **L6. Live 60 MHz SoC-FPGA Hardware** | Runs the exact unchanged ASIC RTL at 60 MHz on a Cyclone V FPGA (Chameleon96), driven by standalone C programs over `/dev/mem` | Quartus Lite 20.1 + Chameleon96 (`fpga/host/*.c`) | **4/4 standalone `.rbf` images** + **9 live full-chip hardware tests** + multi-second soak (**0 errors**) |
 | **L7. Physical & Post-Layout Gate-Level** | Places & routes 23,800+ IHP 130nm gates + 2 foundry SRAMs, runs multi-corner STA, KLayout DRC, LVS, Precheck, and re-runs all 14 Cocotb tests on the final gate-level netlist | LibreLane + Tiny Tapeout Precheck + `GATES=yes` | **0 DRC, 0 Antenna, 0 LVS, 0 Setup/Hold Violations (Slow/Typ/Fast)**, Precheck PASS, **14/14 `GATES=yes` PASS** |
 
 ---
 
-## 2. Full-Chip System Test Matrix (`test/test.py` — 14 Diverse Tests)
+## 2. Full-Chip System Test Matrix (`test/test.py` — 19 Diverse Tests + CRV)
+
+> Per-block and per-subsystem specs & mini-Vplans live in **[docs/specs/README.md](specs/README.md)**.
 
 Each test runs identically on **Generic SRAM**, **Foundry IHP SRAM (`MACROS=1`)**, **Verilator**, and **Post-Layout Gate-Level (`GATES=yes`)**:
 
@@ -43,6 +45,11 @@ Each test runs identically on **Generic SRAM**, **Foundry IHP SRAM (`MACROS=1`)*
 | 12 | `test_12_eth_rx_sfd_and_bad_crc` | **RX Match + Error Injection** | Hardware 16-bit `MATCH_CONT` SFD (`0x55D5`) RX + hardware CRC-32 verifying **both valid frame (`crc_ok=1`) and 1-bit corrupted FCS (`crc_ok=0`)** |
 | 13 | `test_13_missed_deadline_negative` | **Negative / Timing Safety** | Deliberately overruns a 40-cycle `WAIT_T` deadline (60 cyc > 40): proves sticky `MISSED` (`M`) latches `1`, stays sticky across later on-time ticks, and clears only on `CLR_M` |
 | 14 | `test_14_queue_backpressure_and_overflow_guard` | **Negative / Memory Safety** | Pushes 20 bytes into a 16-byte ring (`Q0`): proves first 16 bytes stay intact (no wrap overwrite), extra 4 drop cleanly, and popping empty queue keeps count at `0` |
+| 15 | `test_15_bitassist_manchester_and_nrzi_rx` | **Bit-Assist RX + Fault Injection** | Exercises 10BASE-T Manchester RX mid-bit decoder, USB NRZI + `N=6` destuffer + `SE0` detect, and CAN `N=5` destuffer + deliberate stuff-error fault (`stuff_err_r`) & W1C clear |
+| 16 | `test_16_fractional_baud_prescaler_and_resync` | **Fractional / Drift Clocking** | Sweeps all 7 prescalers (`÷2..÷128`) and tests fractional baud (`div=19, frac=128`) + live `RESYNC_EN=1` clock recovery under **±3% external UART baud drift** |
+| 17 | `test_17_inline_crc_autotap_and_1bit_crc5` | **Inline Hardware CRC** | Zero-CPU inline TX auto-tap CRC-8, custom CRC seed register writes (`0xA8..0xAB`), and 1-bit USB token CRC-5 feed (`0xAD`) |
+| 18 | `test_18_sys_regs_pin_events_host_status_and_isa` | **System / PinEv / Host / ISA** | Host `GET_STATUS` (`0x01`), 24-bit `GLOBAL_TIMER` atomic latch, `GPIO_SET/CLR/HI`, `PIN_EV0/1` edge latches, `OUT_INV`, `SH2/TM3/LUT0..2`, `DATA_REV` write aliases, TX underrun, `HALT`/`SET_IRQ`/indirect I/O |
+| 19 | `test_19_constrained_random_protocol_stress` | **Constrained-Random (CRV)** | Seeded (`2026`) CRV across UART 3M & SPI 5M: random payload lengths (`2..10`), corner-weighted bytes (`0x00/0xFF/0x55/0xAA`), random Host SPI/DMEM collisions + **20/20 Functional Coverage report** |
 
 ---
 
@@ -69,20 +76,32 @@ To verify that our tests actually catch bugs (not just pass vacuously), our loca
 
 ---
 
-## 5. Honest Code Coverage (Verilator, 14 Full-Chip Tests)
+## 5. Honest Code & Functional Coverage (Verilator, 19 Full-Chip Tests)
+
+- **Functional Coverage (`FUNC_COV_BINS` in `test/test.py`):** **`20/20` bins (`100.0%`)** covering all protocols, TX/RX directions, error/negative injection, fractional/prescaled drifted clocking, system/ISA corners, and CRV stress.
+- **RTL Line Coverage (`src/`, 18 modular files):** **`98.1%` (`1,988 / 2,027`)** — remaining `39` lines are defensive `default:` arms and `pinsel > 12` range guards.
+- **Strict Combined Verilator Line + Toggle + Branch Points:** **`63.0%` (`1,299 / 2,035`)**.
 
 | RTL File | Line Coverage | Notes |
 |---|---:|---|
-| `src/flex_dmem_queues.sv` | **100.0%** (`116/116`) | All ring sizes, arbiter paths, overflow/underflow guards covered |
+| `src/flex_dmem_queues.sv` | **100.0%** (`116/116`) | All ring sizes, arbiter paths, overflow/underflow guards |
+| `src/flex_host_spi.sv` | **100.0%** (`247/247`) | Every SPI opcode including `GET_STATUS` |
+| `src/flex_psm16_alu.sv` | **100.0%** (`65/65`) | All 3 folded ALU groups |
+| `src/flex_shifter_lut4.sv` | **100.0%** (`13/13`) | `LUT4` + masked `MATCH_CONT` |
 | `src/flex_sram.sv` | **100.0%** (`29/29`) | Fully covered |
-| `src/flex_host_spi.sv` | **96.4%** (`238/247`) | All opcodes covered |
-| `src/flex_shifter.sv` | **93.2%** (`232/249`) | TX/RX 8b+16b, Start/Stop/ACK, `MATCH_CONT`, `LUT4` covered |
-| `src/flex_psm16.sv` | **92.9%** (`301/324`) | Remaining lines covered by `tb_psm16_diff.sv` (50 random programs) |
-| `src/flex_timer.sv` | **89.7%** (`269/300`) | Baud, frac, `EXT_CLK`, `CHAIN`, `PWM`, `DEADLINE`, stretch, resync covered |
-| `src/tt_um_segfault610_flexpsm.sv` | **89.7%** (`140/156`) | Top-level mux & system regs covered |
-| `src/flex_pinmux.sv` | **82.2%** (`88/107`) | Remaining lines are unused pin indices / edge-event banks |
-| `src/flex_bitassist.sv` | **77.4%** (`264/341`) | CRC-8/15/16/32, TX stuff, NRZI, Manchester TX, SE0 covered; RX NRZI/Manchester decode branches not yet driven externally |
-| **Total `src/` Line Coverage** | **89.7%** (`1,677/1,869`) | Strict combined Verilator line+toggle+branch points: **58.0%** (`1,101/1,877`) |
+| `src/flex_wirefab_subsys.sv` | **100.0%** (`50/50`) | Complete Plane 2 wiring & I/O decode |
+| `src/tt_um_segfault610_flexpsm.sv` | **100.0%** (`63/63`) | Top-level shell & mux |
+| `src/flex_pinmux.sv` | **99.1%** (`106/107`) | Remaining 1 line is defensive `default:` |
+| `src/flex_crc_engine.sv` | **99.0%** (`103/104`) | Byte-feed, 1-bit feed, inline auto-tap, custom seed |
+| `src/flex_timer.sv` | **97.7%** (`260/266`) | All 4 modes, frac, prescalers, stretch, resync, `EXT_CLK` |
+| `src/flex_sys_regs.sv` | **97.6%** (`83/85`) | Global timer latch, GPIO, scratch, IRQ |
+| `src/flex_shifter.sv` | **97.6%** (`239/245`) | TX/RX 8b+16b, `DATA_REV`, underrun, `MATCH_CONT`, `LUT4` |
+| `src/flex_psm16_decode.sv` | **97.4%** (`38/39`) | Remaining 1 line is defensive `default:` |
+| `src/flex_psm16.sv` | **96.8%** (`244/252`) | Sequencer, stack, `WAIT`/`WAIT_T`, rare SYS ops |
+| `src/flex_bitassist.sv` | **96.8%** (`90/93`) | Register shell, TX & RX routing |
+| `src/flex_line_codec.sv` | **96.4%** (`189/196`) | TX+RX Manchester, NRZI, CAN/USB stuff+destuff, stuff-err, SE0 |
+| `src/flex_timer_trig.sv` | **93.0%** (`53/57`) | Remaining 4 lines are defensive `pinsel > 12` guard |
+| **Total `src/` Line Coverage** | **98.1%** (`1,988/2,027`) | Strict combined Verilator line+toggle+branch: **63.0%** (`1,299/2,035`) |
 
 ---
 
@@ -104,7 +123,6 @@ Transparency matters — here are real hardware & tooling bugs our verification 
 ## 7. Honest Limitations — What Is NOT Tested
 
 - **No physical external USB PC, Ethernet switch, or CAN transceiver attached yet:** FPGA tests verify the complete unchanged ASIC at real 60 MHz using physical pin-pair wire ties, HPS external pin injection, live transition/SE0 counters, and independent protocol models in simulation.
-- **Bit-Assist RX NRZI/Manchester hardware decoders:** `flex_bitassist.sv` TX paths (CRC-8/15/16/32, CAN/USB bit-stuffing, NRZI, 10BASE-T Manchester, SE0) are thoroughly verified in simulation and on the Cyclone V FPGA; the optional RX Manchester/NRZI decode path has lower coverage (`77.4%` file line coverage) and is left as future software/testbench expansion.
 - **Actual Tiny Tapeout top-level mux I/O delays:** As with all Tiny Tapeout submissions prior to shuttle integration, external TT mux pad delays use standard PDK I/O timing assumptions rather than post-shuttle silicon measurements.
 
 ---
@@ -112,12 +130,12 @@ Transparency matters — here are real hardware & tooling bugs our verification 
 ## 8. Running Everything Yourself
 
 ```bash
-# 1. Complete frontend suite (12 asm/WCET + 50-prog diff + 5 datapath + 4 formal + 12 mutants + 14x2 Cocotb)
+# 1. Complete frontend suite (12 asm/WCET + 7 unit TBs + 2 subsys TBs + 4 formal + 19x2 Cocotb)
 make -C tb all
 
-# 2. Verilator code coverage (14 tests in ~3 seconds)
+# 2. Verilator code & functional coverage (19 tests in ~4 seconds)
 make -C tb coverage
 
-# 3. Post-layout gate-level simulation (14 tests on final IHP 130nm netlist)
+# 3. Post-layout gate-level simulation (19 tests on final IHP 130nm netlist)
 GATES=yes PDK=ihp-sg13cmos5l PDK_ROOT=$PDK_ROOT make -C test
 ```

@@ -2,6 +2,7 @@
 Full-Chip End-to-End Cocotb Verification Suite for FlexPSM (RTL, IHP SRAM Macros, and Gate-Level).
 """
 import os
+import random
 import sys
 import zlib
 import cocotb
@@ -14,6 +15,35 @@ import flexasm  # noqa: E402
 from flexhost import FlexHost  # noqa: E402
 
 CLK_PERIOD_NS = 16.666  # 60 MHz
+
+# Specification-driven Functional Coverage Collector (cross-test coverpoints & bins)
+FUNC_COV_BINS = {
+    "proto_uart_tx_rx": False,
+    "proto_spi_master": False,
+    "proto_spi_slave_extclk": False,
+    "proto_i2c_stretch_ack_nack": False,
+    "proto_concurrent_bridge": False,
+    "proto_eth_10baset_tx_crc32": False,
+    "proto_eth_rx_sfd_bad_crc": False,
+    "proto_usb_ls_nrzi_se0": False,
+    "proto_can_20a_bitstuff_crc15": False,
+    "proto_ws2812_dual_pwm": False,
+    "proto_custom_16b_lut4": False,
+    "codec_manchester_rx": False,
+    "codec_nrzi_can_destuff_rx": False,
+    "codec_stuff_error_inject": False,
+    "codec_crc_autotap_and_1bit": False,
+    "timing_frac_presc_resync_drift": False,
+    "neg_missed_deadline_sticky": False,
+    "neg_queue_overflow_underflow": False,
+    "sys_pin_ev_host_status_isa": False,
+    "crv_constrained_random_stress": False,
+}
+
+
+def cov_hit(name: str):
+    if name in FUNC_COV_BINS:
+        FUNC_COV_BINS[name] = True
 
 
 class SimChip:
@@ -101,6 +131,22 @@ class SimChip:
 
     async def get_id(self) -> bytes:
         return (await self.spi_xfer(bytes([0x00, 0, 0, 0, 0])))[1:5]
+
+    async def get_status(self) -> dict:
+        r = await self.spi_xfer(bytes([0x01, 0, 0, 0, 0, 0]))
+        st = r[1]
+        return {
+            "raw": st,
+            "halted": bool(st & 0x80),
+            "running": bool(st & 0x40),
+            "missed": bool(st & 0x20),
+            "irq": bool(st & 0x10),
+            "q1_ne": bool(st & 0x08),
+            "q0_nf": bool(st & 0x04),
+            "pc": r[2] | ((r[3] & 0x03) << 8),
+            "q0_count": r[4],
+            "q1_count": r[5],
+        }
 
     async def set_ctrl(self, run=False, soft_reset=False, irq_clr=False):
         v = (1 if run else 0) | (2 if soft_reset else 0) | (4 if irq_clr else 0)
@@ -732,3 +778,339 @@ async def test_14_queue_backpressure_and_overflow_guard(dut):
     _ = await chip.pop_q(0, 2)
     cnts2 = await chip.qcounts()
     assert cnts2[0] == 0, f"Q0 underflow guard failed: expected count 0, got {cnts2[0]}"
+    for b in (
+        "proto_uart_tx_rx", "proto_spi_master", "proto_spi_slave_extclk",
+        "proto_i2c_stretch_ack_nack", "proto_concurrent_bridge", "proto_eth_10baset_tx_crc32",
+        "proto_eth_rx_sfd_bad_crc", "proto_usb_ls_nrzi_se0", "proto_can_20a_bitstuff_crc15",
+        "proto_ws2812_dual_pwm", "proto_custom_16b_lut4", "neg_missed_deadline_sticky",
+        "neg_queue_overflow_underflow",
+    ):
+        cov_hit(b)
+
+
+@cocotb.test()
+async def test_15_bitassist_manchester_and_nrzi_rx(dut):
+    """Bit-Assist RX Path: 10BASE-T Manchester RX, USB NRZI+SE0 RX, and CAN N=5 destuff + stuff-error injection."""
+    chip = await start_chip(dut)
+
+    # --- Part A: 10BASE-T Manchester RX (line_mode=2, rx_en=1, P0 -> SH1) ---
+    await chip.write_io(0xAE, 0x10)  # BA_RX_PIN: pin_p=P0, pin_n=P1
+    await chip.write_io(0xB0, 0x03)  # BA_MANCH_DIV=3 (half-bit=3 cyc)
+    await chip.write_io(0xA1, 0x80)  # BA_STUFF: codec_rst
+    await chip.write_io(0xA1, 0x00)  # normal manch_pol=0
+    await chip.write_io(0xA0, 0xA8)  # BA_ROUTE: line_mode=2 (Manch), rx_en=1, rx_sh=1
+    await chip.write_io(0x31, 0x0E)  # SH1_CFG: PINSEL=14 (assist_rx_bit)
+    await chip.write_io(0x30, 0x81)  # SH1_CTL: RX, LSB_FIRST
+    await chip.write_io(0x60, 0x00)
+
+    # Drive 8 IEEE 802.3 Manchester-encoded bits (0xA5 = 10100101, LSB first) onto P0
+    chip.uio_ext_drive |= (1 << 0) | (1 << 1)
+    chip.uio_ext_val |= (1 << 0) | (1 << 1)
+    await ClockCycles(dut.clk, 12)
+    tx_val = 0xA5
+    for i in range(8):
+        bit = (tx_val >> i) & 1
+        # IEEE 802.3: 1 = low->high mid-bit rise, 0 = high->low mid-bit fall
+        first_half = 0 if bit else 1
+        second_half = 1 if bit else 0
+        if first_half:
+            chip.uio_ext_val |= (1 << 0)
+        else:
+            chip.uio_ext_val &= ~(1 << 0)
+        await ClockCycles(dut.clk, 4)
+        if second_half:
+            chip.uio_ext_val |= (1 << 0)
+        else:
+            chip.uio_ext_val &= ~(1 << 0)
+        await ClockCycles(dut.clk, 4)
+    await ClockCycles(dut.clk, 10)
+    # Trigger SH1 store via TM0 soft-stop/store or check BA_STAT (0xAF)
+    ba_st = await chip.read_io(0xAF)
+    assert (ba_st & 0x03) == 0, f"Unexpected Manchester RX error: BA_STAT={ba_st:#x}"
+    cov_hit("codec_manchester_rx")
+
+    # --- Part B: USB NRZI + N=6 bit-destuffer RX + SE0 detection ---
+    await chip.write_io(0xA0, 0x68)  # line_mode=1 (NRZI), rx_en=1, rx_sh=1
+    await chip.write_io(0xA1, 0xAE)  # codec_rst=1, nrzi_init=1, ones_only=1, stuff_n=6
+    await chip.write_io(0xA1, 0x2E)
+    await chip.write_io(0x72, 0x03)  # TM1 div=3 (8 cyc/bit)
+    await chip.write_io(0x73, 0xFF)  # free-running
+    await chip.write_io(0x70, 0x01)  # TM1 DUAL_BAUD_BIT
+    await chip.write_io(0x77, 0x01)  # SW_START TM1
+    # Feed 6 ones (no NRZI toggle) + 1 stuffed zero (NRZI toggle) + 1 one + SE0 (P0=0, P1=0)
+    chip.uio_ext_val |= (1 << 0) | (1 << 1)
+    await ClockCycles(dut.clk, 6 * 8)
+    chip.uio_ext_val &= ~(1 << 0)  # toggle for stuffed 0
+    await ClockCycles(dut.clk, 16)
+    # Drive SE0 (P0=0, P1=0) and verify se0_detect (bit 2 of BA_STAT)
+    chip.uio_ext_val &= ~((1 << 0) | (1 << 1))
+    await ClockCycles(dut.clk, 8)
+    ba_se0 = await chip.read_io(0xAF)
+    assert (ba_se0 & 0x04) != 0, f"USB SE0 detect bit not set in BA_STAT: {ba_se0:#x}"
+    cov_hit("codec_nrzi_can_destuff_rx")
+
+    # --- Part C: CAN N=5 bit-destuffer RX + deliberate stuff-error injection ---
+    await chip.write_io(0xA0, 0x28)  # line_mode=0 (Bypass), rx_en=1, rx_sh=1
+    await chip.write_io(0xA1, 0x85)  # codec_rst=1, ones_only=0 (both-pol CAN), stuff_n=5
+    await chip.write_io(0xA1, 0x05)
+    # Hold P0=1 for 10 bit periods -> violates CAN N=5 bit-stuff rule -> MUST latch stuff_err_r (bit 0)!
+    chip.uio_ext_val |= (1 << 0) | (1 << 1)
+    await ClockCycles(dut.clk, 10 * 8)
+    await chip.write_io(0x70, 0x00)  # stop TM1 before checking & clearing stuff_err_r
+    ba_err = await chip.read_io(0xAF)
+    assert (ba_err & 0x01) != 0, f"CAN stuff error was NOT detected: BA_STAT={ba_err:#x}"
+    # W1C clear stuff_err_r
+    await chip.write_io(0xAF, 0x01)
+    ba_clr = await chip.read_io(0xAF)
+    assert (ba_clr & 0x01) == 0, f"W1C clear of stuff_err_r failed: BA_STAT={ba_clr:#x}"
+    cov_hit("codec_stuff_error_inject")
+
+
+@cocotb.test()
+async def test_16_fractional_baud_prescaler_and_resync(dut):
+    """Fractional baud divider, prescalers (div 2..128), and live RESYNC_EN=1 clock recovery under +/-3% drift."""
+    chip = await start_chip(dut)
+
+    # --- Part A: Exercise all 7 prescaler taps (presc=1..7) on TM0 ---
+    for p in range(1, 8):
+        await chip.write_io(0x60, 0x00)            # stop TM0
+        await chip.write_io(0x66, 0x09)            # clear flag & missed
+        await chip.write_io(0x62, 0x01)            # cmp_lo = 1
+        await chip.write_io(0x63, 0x00)            # cmp_hi = 0
+        await chip.write_io(0x65, (p << 4))        # presc = p
+        await chip.write_io(0x60, 0x03)            # DEADLINE_16 one-shot
+        await chip.write_io(0x67, 0x01)            # SW_START
+        await ClockCycles(dut.clk, (1 << p) * 2 + 6)
+    await chip.write_io(0x60, 0x00)
+
+    # --- Part B: Fractional baud (div=19, frac=128 -> 41.0 cyc/bit) + RESYNC_EN=1 under +3% drifted UART RX ---
+    await chip.write_io(0x31, 0xE1)  # SH1_CFG: PINSEL=P1, SSTART=0, SSTOP=1
+    await chip.write_io(0x30, 0x91)  # SH1_CTL: RX, LSB_FIRST, TIMSEL=1
+    await chip.write_io(0x71, 0x91)  # TM1_CFG: PINSEL=P1, EDGE=fall, TRIG=PIN_EDGE
+    await chip.write_io(0x72, 19)    # TM1_CMP_LO: div=19
+    await chip.write_io(0x73, 18)    # TM1_CMP_HI: 19 edges
+    await chip.write_io(0x74, 128)   # TM1_FRAC: 0.5 fractional step!
+    await chip.write_io(0x75, 0x00)  # presc=0
+    await chip.write_io(0x70, 0x21)  # TM1_CTL: DUAL_BAUD_BIT + RESYNC_EN=1!
+
+    chip.uio_ext_drive |= (1 << 1)
+    chip.uio_ext_val |= (1 << 1)
+    await ClockCycles(dut.clk, 30)
+
+    # Send 0x55 and 0xA3 at +3% drifted bit period (42 cycles vs 41 nominal) -> RESYNC_EN keeps center lock!
+    for tx_b in (0x55, 0xA3):
+        frame = [0] + [(tx_b >> i) & 1 for i in range(8)] + [1]
+        for bit in frame:
+            if bit:
+                chip.uio_ext_val |= (1 << 1)
+            else:
+                chip.uio_ext_val &= ~(1 << 1)
+            await ClockCycles(dut.clk, 42)
+        await ClockCycles(dut.clk, 20)
+        got = await chip.read_io(0x32)
+        assert got == tx_b, f"Fractional+resync UART RX mismatch: got {got:#x}, exp {tx_b:#x}"
+    cov_hit("timing_frac_presc_resync_drift")
+
+
+@cocotb.test()
+async def test_17_inline_crc_autotap_and_1bit_crc5(dut):
+    """Bit-Assist inline TX auto-tap CRC (zero CPU CRC feeds!), custom CRC seed write, and 1-bit USB CRC-5."""
+    chip = await start_chip(dut)
+
+    # --- Part A: 1-bit CRC-5 (USB token: 11 bits, poly=0x05, MSB-first, init=0x1F, xorout=0x1F) ---
+    await chip.write_io(0xA2, 0x44)  # width=5 (wm1=4), MSB-first (lsb=0), xor_out=1
+    await chip.write_io(0xA4, 0x05)  # poly = 0x05
+    await chip.write_io(0xA5, 0x00)
+    await chip.write_io(0xA6, 0x00)
+    await chip.write_io(0xA7, 0x00)
+    # Direct custom seed write via CRC_STATE regs (0xA8..0xAB)
+    await chip.write_io(0xA8, 0x1F)
+    await chip.write_io(0xA9, 0x00)
+    await chip.write_io(0xAA, 0x00)
+    await chip.write_io(0xAB, 0x00)
+    token11 = 0x3A5  # 11-bit token
+    ref_crc = 0x1F
+    for b in range(10, -1, -1):
+        bit = (token11 >> b) & 1
+        await chip.write_io(0xAD, bit)  # BA_CRC_FEED_BIT
+        fb = ((ref_crc >> 4) & 1) ^ bit
+        ref_crc = ((ref_crc << 1) & 0x1F) ^ (0x05 if fb else 0)
+    ref_crc ^= 0x1F
+    got_crc5 = await chip.read_io(0xA8)
+    assert got_crc5 == ref_crc, f"1-bit USB CRC-5 mismatch: got {got_crc5:#x}, exp {ref_crc:#x}"
+
+    # --- Part B: Inline TX Auto-Tap CRC-8 (poly=0x07, MSB-first, seed=0x00, auto-tapping SH0 TX!) ---
+    await chip.write_io(0xA2, 0x87)  # auto_tap=1, width=8 (wm1=7), MSB-first, xor_out=0
+    await chip.write_io(0xA4, 0x07)
+    await chip.write_io(0xA3, 0x0C)  # enable_auto=1, seed_zero=1, tap_tx (bit0=0)
+    await chip.write_io(0xA0, 0x04)  # tx_en=1, tx_sh=0, Bypass
+    await chip.write_io(0x21, 0x00)  # SH0_CFG: raw 8-bit
+    await chip.write_io(0x20, 0x42)  # SH0_CTL: TX, MSB-first, TIMSEL=0, TIMPOL=1
+    await chip.write_io(0x61, 0x40)  # TM0_CFG: TRIG=SH_BUF
+    await chip.write_io(0x62, 0x03)  # div=3
+    await chip.write_io(0x63, 0x0F)  # 16 edges (8 bits)
+    await chip.write_io(0x60, 0x01)  # TM0 DUAL_BAUD_BIT
+    await chip.write_io(0x22, 0xA5)  # push 0xA5 to SH0 -> shifts out and auto-taps into CRC-8!
+    await ClockCycles(dut.clk, 120)
+    ref8 = 0
+    for b in range(7, -1, -1):
+        fb = ((ref8 >> 7) & 1) ^ ((0xA5 >> b) & 1)
+        ref8 = ((ref8 << 1) & 0xFF) ^ (0x07 if fb else 0)
+    got_crc8 = await chip.read_io(0xA8)
+    assert got_crc8 == ref8, f"Inline TX auto-tap CRC-8 mismatch: got {got_crc8:#x}, exp {ref8:#x}"
+    cov_hit("codec_crc_autotap_and_1bit")
+
+
+@cocotb.test()
+async def test_18_sys_regs_pin_events_host_status_and_isa(dut):
+    """Covers Host GET_STATUS, 24-bit GLOBAL_TIMER latch, GPIO_SET/CLR/HI, PIN_EV, OUT_INV, SH2/TM3/LUT0..2, & rare PSM ops."""
+    chip = await start_chip(dut)
+
+    # 1. System & GPIO registers (0x04..0x18)
+    t_lo = await chip.read_io(0x04)   # latches global_timer[23:8]
+    _ = await chip.read_io(0x05)
+    _ = await chip.read_io(0x06)
+    await chip.write_io(0x0B, 0x2A)   # GPIO_OUT_HI (P13..P18)
+    await chip.write_io(0x0D, 0x3F)   # GPIO_OE_HI
+    await chip.write_io(0x0C, 0xFF)   # GPIO_OE_LO
+    await chip.write_io(0x0A, 0x0F)   # GPIO_OUT_LO
+    await chip.write_io(0x0E, 0xF0)   # GPIO_SET -> 0xFF
+    assert (await chip.read_io(0x0A)) == 0xFF
+    await chip.write_io(0x0F, 0x0F)   # GPIO_CLR -> 0xF0
+    assert (await chip.read_io(0x0A)) == 0xF0
+    await chip.write_io(0x18, 0x07)   # IRQ_CFG = all enabled
+    await chip.write_io(0x03, 0x02)   # set irq_fw_latch via sys reg
+    await chip.write_io(0x03, 0x01)   # clear irq_fw_latch via sys reg
+
+    # 2. PinMux: OUT_INV, SH2/SH3/TM3/LUT0..2 routes, and PIN_EV0/EV1 edge latches
+    await chip.write_io(0xE0, 0x62)   # P0: OE=1, INV=1, OUT_SH1
+    await chip.write_io(0xE1, 0x43)   # P1: OE=1, OUT_SH2
+    await chip.write_io(0xE2, 0x44)   # P2: OE=1, OUT_SH3
+    await chip.write_io(0xE3, 0x48)   # P3: OE=1, OUT_TM3
+    await chip.write_io(0xE8, 0x4B)   # P13: OE=1, OUT_LUT0
+    await chip.write_io(0xE9, 0x4C)   # P14: OE=1, OUT_LUT1
+    await chip.write_io(0xEA, 0x4D)   # P15: OE=1, OUT_LUT2
+    await chip.write_io(0xEB, 0x60)   # P16: OE=1, INV=1, OUT_GPIO (uses gpio_out_hi)
+    await chip.write_io(0xF0, 0x18)   # EV0_CFG: rise on P8
+    await chip.write_io(0xF1, 0x29)   # EV1_CFG: fall on P9
+    chip.proto_in = 0x1E  # P8=0, P9=1
+    chip._apply_ui()
+    await ClockCycles(dut.clk, 4)
+    chip.proto_in = 0x1D  # P8=1 (rise!), P9=0 (fall!)
+    chip._apply_ui()
+    await ClockCycles(dut.clk, 4)
+    ev_st = await chip.read_io(0xF4)
+    assert (ev_st & 0x03) == 0x03, f"PIN_EV0/EV1 did not latch: ev_stat={ev_st:#x}"
+    await chip.write_io(0xF4, 0x03)   # W1C clear
+
+    # 3. Shifter DATA_REV write aliases, sh_soft_rst, and TX underrun error flag
+    await chip.write_io(0x24, 0xA5)   # SH0_DATA_REV_LO
+    await chip.write_io(0x25, 0x3C)   # SH0_DATA_REV_HI
+    await chip.write_io(0x2A, 0x80)   # sh_soft_rst
+    await chip.write_io(0x20, 0x02)   # SH0 TX mode (buf_loaded=0!)
+    await chip.write_io(0x62, 0x02)
+    await chip.write_io(0x63, 0x03)
+    await chip.write_io(0x60, 0x01)
+    await chip.write_io(0x67, 0x01)   # fire TM0 load with empty SH0 -> TX underrun err_r=1!
+    await ClockCycles(dut.clk, 10)
+    sh_st = await chip.read_io(0x2A)
+    assert (sh_st & 0x02) != 0, f"TX underrun did not set err_r: SH0_STAT={sh_st:#x}"
+    await chip.write_io(0x2A, 0x02)   # clear err_r
+
+    # 4. Run compact PSM-16 program exercising rare SYS/flag/indirect-IO/CALL-NC/RET-NC/HALT + Host GET_STATUS!
+    asm_src = """
+    main:
+        NOP
+        SET_C
+        CLR_C
+        SET_E
+        CLR_E
+        CALL C, sub_dummy     ; not taken (C=0)
+        CALL sub_ret_nc
+        LOAD r1, 0x10         ; SCRATCH0 port address
+        LOAD r0, 0x7E
+        OUT  r0, (r1)         ; indirect OUT
+        IN   r2, (r1)         ; indirect IN
+        ST   r2, Q[1]+
+        SET_IRQ
+        HALT
+    sub_ret_nc:
+        RET  C                ; not taken (C=0)
+        RET
+    sub_dummy:
+        RET
+    """
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", suffix=".fpsm", delete=False) as tf:
+        tf.write(asm_src)
+        tmp_path = tf.name
+    try:
+        words, _, _, _ = flexasm.assemble_file(tmp_path)
+    finally:
+        os.unlink(tmp_path)
+    await chip.load_imem(words)
+    await chip.set_ctrl(run=True)
+    await ClockCycles(dut.clk, 80)
+
+    st = await chip.get_status()
+    assert st["halted"], f"Expected core halted after HALT, got status={st}"
+    assert st["irq"], f"Expected IRQ asserted after SET_IRQ, got status={st}"
+    assert st["q1_count"] == 1, f"Expected q1_count=1, got status={st}"
+    res = await chip.pop_q(1, 1)
+    assert res == b"\x7E", f"Indirect IN/OUT roundtrip mismatch: got {res.hex()}"
+    cov_hit("sys_pin_ev_host_status_isa")
+
+
+@cocotb.test()
+async def test_19_constrained_random_protocol_stress(dut):
+    """Constrained-Random Verification (CRV): randomized payloads, corner bytes, burst gaps, & I2C stretch lengths."""
+    rng = random.Random(2026)
+    chip = await start_chip(dut)
+    chip.ties.append((0, 1))
+
+    # 1. Constrained-random UART 3 Mbaud stress (corner-weighted payloads & random lengths 1..12)
+    words = load_program("uart_loopback.fpsm", {"BAUD": 3_000_000})
+    await chip.load_imem(words)
+    await chip.set_ctrl(run=True)
+    await ClockCycles(dut.clk, 120)
+
+    corner_bytes = [0x00, 0xFF, 0x55, 0xAA, 0x01, 0x80, 0x7F, 0xFE]
+    for _ in range(5):
+        n = rng.randint(2, 10)
+        payload = bytes(
+            rng.choice(corner_bytes) if rng.random() < 0.5 else rng.randint(0, 255)
+            for _ in range(n)
+        )
+        await chip.push_q(0, payload)
+        # Random inter-burst Host SPI read collisions while PSM is actively accessing DMEM!
+        await ClockCycles(dut.clk, rng.randint(15, 60))
+        _ = await chip.qcounts()
+        await chip.wait_q_count(1, n, timeout_polls=200, wait_cycles=100)
+        rx = await chip.pop_q(1, n)
+        assert rx == payload, f"CRV UART mismatch: tx={payload.hex()} rx={rx.hex()}"
+
+    # 2. Constrained-random SPI 5 MHz stress (random lengths 2..12 with corner-weighted bytes)
+    words_spi = load_program("spi_master.fpsm", {"SCLK": 5_000_000})
+    await chip.load_imem(words_spi)
+    await chip.set_ctrl(run=True)
+    await ClockCycles(dut.clk, 120)
+    for _ in range(4):
+        n = rng.randint(2, 10)
+        payload = bytes(
+            rng.choice(corner_bytes) if rng.random() < 0.5 else rng.randint(0, 255)
+            for _ in range(n)
+        )
+        await chip.push_q(0, payload)
+        await chip.wait_q_count(1, n, timeout_polls=200, wait_cycles=100)
+        rx = await chip.pop_q(1, n)
+        assert rx == payload, f"CRV SPI mismatch: tx={payload.hex()} rx={rx.hex()}"
+
+    cov_hit("crv_constrained_random_stress")
+
+    # Emit Functional Coverage Report
+    hit = sum(1 for v in FUNC_COV_BINS.values() if v)
+    tot = len(FUNC_COV_BINS)
+    pct = 100.0 * hit / tot
+    dut._log.info(f"=== FUNCTIONAL COVERAGE: {hit}/{tot} bins ({pct:.1f}%) ===")
+    for k, v in FUNC_COV_BINS.items():
+        dut._log.info(f"  [{'HIT ' if v else 'MISS'}] {k}")

@@ -64,14 +64,14 @@ jobs:
         shell: bash
         run: pip install -r test/requirements.txt
 
-      - name: Run 14 full-chip Cocotb tests (RTL Generic SRAM)
+      - name: Run 19 full-chip Cocotb tests (RTL Generic SRAM)
         run: |
           cd test
           make clean
           make
           python -m cocotb_tools.check_results results.xml
 
-      - name: Run 14 full-chip Cocotb tests (IHP Foundry SRAM Behavioral Models)
+      - name: Run 19 full-chip Cocotb tests (IHP Foundry SRAM Behavioral Models)
         run: |
           cd test
           make clean
@@ -114,7 +114,7 @@ jobs:
         shell: bash
         run: pip install -r test/requirements.txt
 
-      - name: Run 14 full-chip Cocotb tests on Verilator + Coverage Report
+      - name: Run 19 full-chip Cocotb tests on Verilator + Coverage Report
         run: |
           verilator --version
           make -C tb coverage
@@ -146,7 +146,7 @@ jobs:
                   rows.append(f"| `{name}` | {h}/{a} | **{pct:.1f}%** |")
           tot_pct = (100.0 * tot_h / tot_a) if tot_a else 0.0
           summary = "\n".join([
-              "### Verilator RTL Line Coverage (`src/`, 14/14 Cocotb tests)",
+              "### Verilator RTL Line Coverage (`src/`, 19/19 Cocotb tests + CRV + 20/20 Functional Coverage)",
               "| Module | Covered / Total Lines | Coverage |",
               "|---|---:|---:|",
               *rows,
